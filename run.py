@@ -37,6 +37,10 @@ CONDITIONS: dict[str, Condition] = {
     "B1": bullets(lambda r: f"- {r['keyword']}", lambda r, task: r["id"] == task),
     # 対象ルール以外の単語だけ
     "Bx": bullets(lambda r: f"- {r['keyword']}", lambda r, task: r["id"] != task),
+    # 対象ルールの単語と説明だけ
+    "C1": bullets(lambda r: f"- {r['keyword']}: {r['explanation']}", lambda r, task: r["id"] == task),
+    # 代数的データ型の単語だけ (change-tolerant が Bx で遵守される原因の切り分け)
+    "Badt": bullets(lambda r: f"- {r['keyword']}", lambda r, task: r["id"] == "adt"),
     # 実行モデル自身が「{keyword}のルールをAGENTS.mdに書いて」で生成した文面
     "G": lambda out_root, model, task: "\n\n".join(generated_rule(out_root, model, r) for r in RULES) + "\n",
 }
