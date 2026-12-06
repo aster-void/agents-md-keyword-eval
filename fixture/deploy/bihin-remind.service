@@ -1,0 +1,8 @@
+[Unit]
+Description=bihin overdue reminder
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/bihin
+EnvironmentFile=%h/bihin/.env
+ExecStart=/usr/bin/node src/cli.ts remind

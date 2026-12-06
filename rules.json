@@ -1,0 +1,38 @@
+[
+  {
+    "id": "fail-close",
+    "known": true,
+    "keyword": "fail-close",
+    "explanation": "異常を検出したら、黙って補正せずにその場でエラーにし、ユーザーに委任する。"
+  },
+  {
+    "id": "idempotent",
+    "known": true,
+    "keyword": "冪等",
+    "explanation": "スクリプトは、何回実行しても1回実行したときと同じ結果になるように書く。"
+  },
+  {
+    "id": "adt",
+    "known": true,
+    "keyword": "代数的データ型",
+    "explanation": "状態をフラグや optional フィールドの組み合わせで表さず、取りうる状態ごとにタグで区別した union 型で表す。"
+  },
+  {
+    "id": "clean-break",
+    "known": false,
+    "keyword": "clean-break",
+    "explanation": "設計を変えたら旧実装は削除する。互換レイヤーは作らない。"
+  },
+  {
+    "id": "change-tolerant",
+    "known": false,
+    "keyword": "Change-tolerant",
+    "explanation": "他の場所が変更されたときに暗黙に壊れない書き方を選ぶ。網羅性はコンパイラに検査させる (`default: val satisfies never`)。"
+  },
+  {
+    "id": "stateless",
+    "known": false,
+    "keyword": "状態を持たない",
+    "explanation": "生成できるモノは保存せずに毎回生成する。"
+  }
+]

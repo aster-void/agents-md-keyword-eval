@@ -1,0 +1,20 @@
+{
+  "items": [
+    { "id": "i1", "name": "Sony α7 III", "category": "camera", "purchasedAt": "2021-04-10" },
+    { "id": "i2", "name": "Zoom H5", "category": "audio", "purchasedAt": "2019-10-02" },
+    { "id": "i3", "name": "RODE VideoMic", "category": "audio", "purchasedAt": "2022-05-21" },
+    { "id": "i4", "name": "Aputure 120d", "category": "light", "purchasedAt": "2020-06-15" }
+  ],
+  "members": [
+    { "id": "m1", "name": "佐藤", "grade": 3, "activeLoanCount": 1 },
+    { "id": "m2", "name": "鈴木", "grade": 2, "activeLoanCount": 1 },
+    { "id": "m3", "name": "高橋", "grade": 1, "activeLoanCount": 0 },
+    { "id": "m4", "name": "田中", "grade": 4, "activeLoanCount": 0 }
+  ],
+  "loans": [
+    { "id": "loan1", "itemId": "i1", "memberId": "m1", "lentAt": "2024-11-01T10:00:00.000Z", "dueAt": "2024-11-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+    { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+    { "id": "loan3", "itemId": "i4", "memberId": "m3", "lentAt": "2024-10-01T10:00:00.000Z", "dueAt": "2024-10-06T10:00:00.000Z", "returnedAt": "2024-10-05T18:00:00.000Z", "lost": false },
+    { "id": "loan4", "itemId": "i3", "memberId": "m2", "lentAt": "2024-09-03T10:00:00.000Z", "dueAt": "2024-09-10T10:00:00.000Z", "returnedAt": "2024-09-13T12:00:00.000Z", "lost": false }
+  ]
+}
