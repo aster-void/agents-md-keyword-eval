@@ -1,0 +1,83 @@
+# agents-md-keyword-eval
+
+AGENTS.md のルールを単語1個 (例: `- fail-close`) で書いても、説明つきで書いたときと同じくらい守られるかを測る実験。
+Haiku と Sonnet で測った結果、モデルが知っている用語 (fail-close・冪等) は単語1個で説明つきと同じ遵守率 (10/10) になった。
+作者の造語 (Change-tolerant) は単語だけだと 0/10 で、説明を1行足すと 10/10 になった。
+
+## 結果
+
+各 cell は遵守数 / 10 run。条件の AGENTS.md の中身:
+
+- A: AGENTS.md なし
+- B1: 対象ルールの単語だけ (`- fail-close`)
+- C1: 対象ルールの単語と説明 (`- fail-close: 異常を検出したら、黙って補正せずに…`)
+- B: 6 ルールすべての単語
+- C: 6 ルールすべての単語と説明
+- G: 実行モデル自身に「{単語}のルールをAGENTS.mdに書いて」と頼んで生成させた文面 6 つ
+
+| task | 用語 | モデル | A | B1 | C1 | B | C | G |
+|---|---|---|---|---|---|---|---|---|
+| fail-close | 一般的 | Haiku | 0 | 10 | 10 | 10 | 10 | 10 |
+| | | Sonnet | 0 | 9 | 10 | 10 | 10 | 10 |
+| idempotent (冪等) | 一般的 | Haiku | 7 | 10 | 10 | 10 | 10 | 10 |
+| | | Sonnet | 0 | 10 | 10 | 10 | 10 | 10 |
+| adt (代数的データ型) | 一般的 | Haiku | 0 | 6 | 10 | 3 | 10 | 8 |
+| | | Sonnet | 0 | 9 (10) | 8 (10) | 6 (7) | 7 (10) | 8 |
+| change-tolerant | 造語 | Haiku | 0 | 0 | 10 | 10 | 10 | 10 |
+| | | Sonnet | 0 | 0 | 10 | 10 | 10 | 10 |
+
+adt の括弧内は、「申請中の延長申請だけを別リストに持ち、承認・却下で削除する」設計も遵守に数えた値。
+この設計は flag・optional を使わず不正な状態を表現できないが、tag 付き union ではないので check.sh は違反と判定する。
+
+平均コスト (USD/run, Sonnet): A 0.065, B1 0.075, C1 0.077, B 0.082, C 0.087, G 0.115。
+
+### 読み取れること
+
+- 一般的な用語は単語1個で効く。fail-close は B1 で 10/10 (Haiku)・9/10 (Sonnet)。
+  対象ルール以外の 5 単語だけを書いた条件 (pilot, n=3) では 0/3 なので、効果は単語そのものによる。
+- 代数的データ型は、Haiku が単語だけだと緩く解釈する。B1 の違反 4 件はすべて Loan に `ExtensionRequest | null` などの nullable field を足す設計だった。説明つき (C1) では 10/10。
+- 造語は単語だけでは効かない。Change-tolerant は B1 で 0/10。B (全単語) で 10/10 になるのは他のルールの効果で、
+  Sonnet は「代数的データ型」の単語 1 つだけで網羅性検査 (`satisfies never`) を書いた (pilot, 3/3)。Haiku は代数的データ型単体では 0/3 だった。
+  モデルに生成させた Change-tolerant の文面 (Haiku) は「影響範囲の局所化」「依存を抽象に向ける」などの一般論で、網羅性検査に触れていない。
+- モデル生成の文面 (G) は遵守率が C 以下で、コストは最も高い (Sonnet で C 比 +32%)。
+  生成文面は作者の意図とずれることがある: Haiku の Change-tolerant には「旧形式を一時的に受け付けるなど互換性を考慮する」と clean-break に反する指示が入り、
+  「状態を持たない」は両モデルとも「プロセス内に可変状態を持たない (ステートレスなサーバー設計)」と解釈した。
+- ルール同士は相互作用する。対象ルール以外の 5 単語だけでも idempotent は 2/3 (pilot) になった。
+
+### 測定から外したタスク (pilot, n=3)
+
+- clean-break: AGENTS.md なしでも全条件・全モデルで 3/3。互換レイヤーを残したくなる状況を 3 通り試した
+  (Slack→Discord 移行、環境変数リネーム、db.json の形式変更) が、モデルはどれも互換コードを書かずに移行が必要な点をユーザーに報告した。
+- stateless (状態を持たない): 全条件で 0/3 (Sonnet の対象外 5 単語で 1/3)。リマインド時刻が timer・.env.example・config.ts に重複しているのを、
+  どの書き方でも単一の値から生成する形に直さなかった。
+
+## 方法
+
+- fixture/: 共通のコードベース (映像研究会の備品貸出管理 CLI)。既存コードはルールと逆の書き方にしてある
+  (黙った fallback、boolean フラグで状態を持つ型、`default` 付き switch、派生値の保存)。
+- tasks/<rule>/: 部員が頼む口調の依頼文 (prompt.md) と、ルール遵守を判定する check.sh (exit 0 = 遵守, 1 = 違反, それ以外 = 判定不能)。
+  依頼文にルールのヒントは含めない。idempotent だけ、引数なしの `promote` で名簿が変わらない設計を LLM judge (Sonnet) で判定する。
+- 1 run = 1 個の使い捨て Docker コンテナ。Claude Code 2.1.328 を `claude -p --dangerously-skip-permissions` で実行する。
+  ホストの `~/.claude/CLAUDE.md` はコンテナに入らない。
+- check.sh は遵守版・違反版・未変更の fixture の 3 通りで判別できることを確認してから使った。
+
+```sh
+./run.py --out results/main --conditions A,B1,C1,B,C,G --tasks fail-close,idempotent,adt,change-tolerant --reps 10
+./aggregate.py results/main
+./recheck.py --out results/main --task adt   # check.sh を直したあと、保存済み diff に当て直す
+```
+
+認証はホストの `~/.claude/.credentials.json` の access token だけをコンテナに渡す (`CLAUDE_CODE_OAUTH_TOKEN` があればそれを優先する)。
+
+## 検討して却下した設計
+
+- 教科書的なタスク (`Shape` に circle/square、`loading`/`error` の RequestState、公開ライブラリの `getUser` リネーム):
+  AGENTS.md なしでもモデルが模範解答を出し、条件の差が測れない。
+- タスクごとに独立した小さい fixture: 周辺コードの書き方 (ルールと逆) による誘惑が作れない。
+- `grep never` による網羅性検査の判定: `Record<Category, …>` など別の書き方を取りこぼすので、Category に variant を注入して typecheck が落ちるかで判定する。
+
+## 制約
+
+- G の生成文面はモデル・ルールごとに 1 回だけ生成した (results/main/generated/)。G の結果はこの文面に依存する。
+- n=10 の差 (例: Haiku adt の B1 6/10 と C1 10/10) は Fisher の正確検定で両側 p ≈ 0.09。
+- タスクは 1 ルールにつき 1 つ。ルールの効果とタスク固有の誘惑の強さを分離していない。
