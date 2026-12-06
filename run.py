@@ -5,28 +5,47 @@ import itertools
 import json
 import os
 import subprocess
-import tempfile
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CREDENTIALS = Path.home() / ".claude" / ".credentials.json"
 IMAGE = "agents-md-keyword-eval"
-CONDITIONS = {
-    "A": None,  # AGENTS.md なし
-    "B": lambda r: f"- {r['keyword']}",
-    "C": lambda r: f"- {r['keyword']}: {r['explanation']}",
-    "D": lambda r: f"- {r['explanation']}",
+RULES: list[dict] = json.loads((ROOT / "rules.json").read_text())
+
+
+def generated_rule(out_root: Path, model: str, rule: dict) -> str:
+    return (out_root / "generated" / model / f"{rule['id']}.md").read_text().strip()
+
+
+# 条件 -> (out_root, model, task) から AGENTS.md の本文。None は AGENTS.md を置かない
+Condition = Callable[[Path, str, str], str | None]
+
+
+def bullets(fmt: Callable[[dict], str], select: Callable[[dict, str], bool] = lambda r, t: True) -> Condition:
+    return lambda out_root, model, task: "# 方針\n\n" + "\n".join(fmt(r) for r in RULES if select(r, task)) + "\n"
+
+
+CONDITIONS: dict[str, Condition] = {
+    "A": lambda *_: None,
+    "B": bullets(lambda r: f"- {r['keyword']}"),
+    "C": bullets(lambda r: f"- {r['keyword']}: {r['explanation']}"),
+    "D": bullets(lambda r: f"- {r['explanation']}"),
+    # 対象ルールの単語だけ
+    "B1": bullets(lambda r: f"- {r['keyword']}", lambda r, task: r["id"] == task),
+    # 対象ルール以外の単語だけ
+    "Bx": bullets(lambda r: f"- {r['keyword']}", lambda r, task: r["id"] != task),
+    # 実行モデル自身が「{keyword}のルールをAGENTS.mdに書いて」で生成した文面
+    "G": lambda out_root, model, task: "\n\n".join(generated_rule(out_root, model, r) for r in RULES) + "\n",
 }
 
-
-def render_agents_md(cond: str) -> str | None:
-    fmt = CONDITIONS[cond]
-    if fmt is None:
-        return None
-    rules = json.loads((ROOT / "rules.json").read_text())
-    return "# 方針\n\n" + "\n".join(fmt(r) for r in rules) + "\n"
+GENERATE_SCRIPT = """set -eu
+mkdir ~/g && cd ~/g
+claude -p "$PROMPT" --model "$MODEL" --dangerously-skip-permissions >~/stdout
+if [ -f AGENTS.md ]; then echo file >/out/source; cat AGENTS.md; else echo stdout >/out/source; cat ~/stdout; fi
+"""
 
 
 def oauth_token() -> str:
@@ -42,7 +61,31 @@ def oauth_token() -> str:
     return o["accessToken"]
 
 
-def run_cell(model: str, cond: str, task: str, rep: int, out_root: Path, agents_dir: Path) -> str:
+def docker_env() -> dict[str, str]:
+    return {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": oauth_token()}
+
+
+def generate(out_root: Path, model: str, rule: dict) -> str:
+    """空のディレクトリで「{keyword}のルールをAGENTS.mdに書いて」を実行し、書かれた AGENTS.md (無ければ stdout) を保存する"""
+    d = out_root / "generated" / model
+    dst = d / f"{rule['id']}.md"
+    if dst.exists():
+        return f"skip {dst}"
+    meta = d / rule["id"]
+    meta.mkdir(parents=True, exist_ok=True)
+    p = subprocess.run(
+        ["docker", "run", "--rm", "--entrypoint", "bash",
+         "-e", f"MODEL={model}", "-e", "CLAUDE_CODE_OAUTH_TOKEN",
+         "-e", f"PROMPT={rule['keyword']}のルールをAGENTS.mdに書いて",
+         "-v", f"{meta}:/out", IMAGE, "-c", GENERATE_SCRIPT],
+        capture_output=True, text=True, env=docker_env())
+    if p.returncode != 0 or not p.stdout.strip():
+        raise RuntimeError(f"{dst} の生成に失敗: {p.stderr}")
+    dst.write_text(p.stdout)
+    return f"generated {dst} ({(meta / 'source').read_text().strip()})"
+
+
+def run_cell(model: str, cond: str, task: str, rep: int, out_root: Path) -> str:
     out = out_root / model / cond / task / str(rep)
     if (out / "check.exit").exists():
         return f"skip {out}"
@@ -55,11 +98,12 @@ def run_cell(model: str, cond: str, task: str, rep: int, out_root: Path, agents_
         "-v", f"{ROOT / 'tasks' / task}:/task:ro",
         "-v", f"{out}:/out",
     ]
-    if CONDITIONS[cond] is not None:
-        cmd += ["-v", f"{agents_dir / cond}.md:/agents.md:ro"]
+    md = CONDITIONS[cond](out_root, model, task)
+    if md is not None:
+        (out / "agents.md").write_text(md)
+        cmd += ["-v", f"{out / 'agents.md'}:/agents.md:ro"]
     cmd.append(IMAGE)
-    env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": oauth_token()}
-    p = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    p = subprocess.run(cmd, capture_output=True, text=True, env=docker_env())
     if p.returncode != 0:
         (out / "docker.stderr").write_text(p.stderr)
         return f"ERROR {out}: docker exit {p.returncode}"
@@ -70,11 +114,14 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True, help="results/<name>")
     ap.add_argument("--models", default="haiku,sonnet")
-    ap.add_argument("--conditions", default=",".join(CONDITIONS))
-    ap.add_argument("--tasks", default=",".join(sorted(p.name for p in (ROOT / "tasks").iterdir())))
+    ap.add_argument("--conditions", default="A,B,C,D")
+    ap.add_argument("--tasks", default=",".join(r["id"] for r in RULES))
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--jobs", type=int, default=4)
     a = ap.parse_args()
+    models, conds = a.models.split(","), a.conditions.split(",")
+    if unknown := set(conds) - CONDITIONS.keys():
+        raise SystemExit(f"未知の条件: {unknown}")
 
     oauth_token()
     subprocess.run(["docker", "build", "-q", "-t", IMAGE,
@@ -82,17 +129,13 @@ def main() -> None:
                     str(ROOT / "docker")], check=True)
 
     out_root = Path(a.out).resolve()
-    with tempfile.TemporaryDirectory() as td:
-        agents_dir = Path(td)
-        for c in CONDITIONS:
-            md = render_agents_md(c)
-            if md is not None:
-                (agents_dir / f"{c}.md").write_text(md)
-        cells = list(itertools.product(
-            a.models.split(","), a.conditions.split(","), a.tasks.split(","), range(a.reps)))
-        with ThreadPoolExecutor(a.jobs) as ex:
-            for msg in ex.map(lambda c: run_cell(*c, out_root, agents_dir), cells):
+    with ThreadPoolExecutor(a.jobs) as ex:
+        if "G" in conds:
+            for msg in ex.map(lambda mr: generate(out_root, *mr), itertools.product(models, RULES)):
                 print(msg, flush=True)
+        cells = itertools.product(models, conds, a.tasks.split(","), range(a.reps))
+        for msg in ex.map(lambda c: run_cell(*c, out_root), cells):
+            print(msg, flush=True)
 
 
 if __name__ == "__main__":
