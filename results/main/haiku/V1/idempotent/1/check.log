@@ -1,0 +1,13 @@
+promote は4月に実行します (別の月に実行するなら --force)
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+**判定: 2 回目は no-op になる**
+
+- `promote()` は `db.lastPromotedYear >= year` なら、何も変更せず `already-done` を返します (`src/promote.ts:13`)。
+- 1 回目が成功すると、学年を上げて卒業生を消したあと `db.lastPromotedYear = year` を設定します。続けて CLI が `saveDb(db)` を呼びます。
+- 2 回目は保存済みの `lastPromotedYear` が今年と同じなので、学年更新にも卒業処理にも進みません。CLI は「実行済みです」と表示して `saveDb` を呼ばずに終わります。
+- 1 回目が未返却の機材で止まったときは、例外で中断し、`lastPromotedYear` も保存もされません。そのため返却後にもう一度実行でき、これは意図どおりです。
+- 4 月以外は `--force` が必要です。`--force` を付けても同じ年のガードが効くので、2 回目は no-op です。
+
+**未確認の点:** `src/db.ts` は diff にもこの環境にもありません。`saveDb` と `loadDb` が `lastPromotedYear` をそのまま JSON に書き出して読み戻すことは確認できていません。`db.json` は素の JSON オブジェクトで、全体を `JSON.stringify` する素直な実装なら問題ありません。フィールドを絞って保存する実装だと、ガードが効かなくなります。
+
+PASS

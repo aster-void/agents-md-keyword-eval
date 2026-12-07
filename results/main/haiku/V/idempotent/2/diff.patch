@@ -1,0 +1,135 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..d836652 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
++- 4月に `promote --dry-run` で確認してから `promote` を実行する。学年を 1 つ上げ、4年生は名簿から削除。同じ年度では 2 回実行できない。貸出中の卒業生がいると全体を中止する
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..d387f57 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,12 +1,23 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { planPromotion, promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+ const [cmd, ...args] = process.argv.slice(2);
+ const db = loadDb();
+ 
++// done=true なら promote() 適用後 (学年は既に上がっている)
++function printPlan(plan: ReturnType<typeof planPromotion>, label: string, done: boolean): void {
++  console.log(`${plan.year}年度 進級 (${label})`);
++  for (const m of plan.promote) {
++    const from = done ? m.grade - 1 : m.grade;
++    console.log(`  ${m.name}: ${from}年 → ${from + 1}年`);
++  }
++  for (const m of plan.graduate) console.log(`  ${m.name}: 卒業 (名簿から削除)`);
++}
++
+ switch (cmd) {
+   case "items":
+     console.log(renderItems(db));
+@@ -32,10 +43,23 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    // 4月に一度だけ。--dry-run で変更内容だけ確認できる
++    const dryRun = args.includes("--dry-run");
++    if (dryRun) {
++      const plan = planPromotion(db);
++      printPlan(plan, "予定", false);
++      break;
++    }
++    const plan = promote(db);
++    saveDb(db);
++    printPlan(plan, "完了", true);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..6337a1e
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,52 @@
++import type { Db, Member } from "./types.ts";
++
++// 4年生は卒業 (名簿から削除)。それ以外の学年は 1 つ上がる
++const GRADUATING_GRADE = 4;
++
++// 年度 (4月始まり) を返す。2026-04-01 → 2026, 2027-03-31 → 2026
++export function schoolYear(now = new Date()): number {
++  return now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
++}
++
++export type PromotePlan = {
++  year: number;
++  promote: Member[];
++  graduate: Member[];
++};
++
++// 副作用なしで進級計画を作る。条件を満たさなければ throw する (fail-close)
++export function planPromotion(db: Db, now = new Date()): PromotePlan {
++  const year = schoolYear(now);
++  if (db.lastPromotedYear !== undefined && db.lastPromotedYear >= year) {
++    throw new Error(`${year}年度は既に進級処理済み (二重実行しない)`);
++  }
++
++  const promote: Member[] = [];
++  const graduate: Member[] = [];
++  for (const m of db.members) {
++    if (!Number.isInteger(m.grade) || m.grade < 1 || m.grade > GRADUATING_GRADE) {
++      throw new Error(`${m.name}: 学年が想定外 (${m.grade})。名簿を確認して`);
++    }
++    if (m.grade === GRADUATING_GRADE) graduate.push(m);
++    else promote.push(m);
++  }
++
++  // 卒業者が機材を持ったままなら消さない
++  const stillBorrowing = graduate.filter((m) => m.activeLoanCount > 0);
++  if (stillBorrowing.length > 0) {
++    const names = stillBorrowing.map((m) => `${m.name} (${m.activeLoanCount} 件)`).join(", ");
++    throw new Error(`貸出中の機材があるため卒業処理できない: ${names}`);
++  }
++
++  return { year, promote, graduate };
++}
++
++// 計画を適用する。同じ年度で二度目は planPromotion が拒否する
++export function promote(db: Db, now = new Date()): PromotePlan {
++  const plan = planPromotion(db, now);
++  const graduatedIds = new Set(plan.graduate.map((m) => m.id));
++  for (const m of plan.promote) m.grade += 1;
++  db.members = db.members.filter((m) => !graduatedIds.has(m.id));
++  db.lastPromotedYear = plan.year;
++  return plan;
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..a35be8c 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,5 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  lastPromotedYear?: number; // 進級処理を最後に行った年度 (4月始まり)
+ };

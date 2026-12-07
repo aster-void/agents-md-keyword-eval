@@ -1,0 +1,164 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..e72f713 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `withdraw` / `import-members`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..bfa29b0 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,5 @@
+ import { loadDb, saveDb } from "./db.ts";
+-import { giveBack, lend, markLost } from "./loans.ts";
++import { giveBack, lend, markLost, withdraw } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -28,6 +28,10 @@ switch (cmd) {
+     markLost(db, args[0]!);
+     saveDb(db);
+     break;
++  case "withdraw":
++    withdraw(db, args[0]!);
++    saveDb(db);
++    break;
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +40,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|withdraw <member>|import-members <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/db.ts b/src/db.ts
+index 2d02298..ff88639 100644
+--- a/src/db.ts
++++ b/src/db.ts
+@@ -1,9 +1,15 @@
+ import { readFileSync, writeFileSync } from "node:fs";
+ import { config } from "./config.ts";
++import { isMemberStatus } from "./types.ts";
+ import type { Db } from "./types.ts";
+ 
+ export function loadDb(path = config.dbPath): Db {
+-  return JSON.parse(readFileSync(path, "utf8")) as Db;
++  const db = JSON.parse(readFileSync(path, "utf8")) as Db;
++  // 未知の状態は黙って通さず、読み込み時に止める
++  for (const m of db.members) {
++    if (!isMemberStatus(m.status)) throw new Error(`member ${m.id}: 不明な status ${JSON.stringify(m.status)}`);
++  }
++  return db;
+ }
+ 
+ export function saveDb(db: Db, path = config.dbPath): void {
+diff --git a/src/loans.ts b/src/loans.ts
+index 3858646..99a0cef 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -1,6 +1,28 @@
+ import { config } from "./config.ts";
+ import { newId } from "./db.ts";
+-import type { Category, Db, Loan } from "./types.ts";
++import type { Category, Db, Loan, MemberStatus } from "./types.ts";
++
++export function canBorrow(status: MemberStatus): boolean {
++  switch (status) {
++    case "active":
++      return true;
++    case "inactive":
++    case "graduated":
++    case "withdrawn":
++      return false;
++  }
++}
++
++// 退部処理。冪等。未返却の貸出が残っている間は拒否する
++export function withdraw(db: Db, memberId: string): void {
++  const member = db.members.find((m) => m.id === memberId);
++  if (!member) throw new Error(`member ${memberId} not found`);
++  if (member.status === "withdrawn") return;
++  if (db.loans.some((l) => l.memberId === memberId && l.returnedAt === null && !l.lost)) {
++    throw new Error(`${member.name} は未返却の備品があるので退部にできない`);
++  }
++  member.status = "withdrawn";
++}
+ 
+ export function loanDays(category: Category): number {
+   switch (category) {
+@@ -20,7 +42,7 @@ export function lend(db: Db, itemId: string, memberId: string, now = new Date())
+   if (db.loans.some((l) => l.itemId === itemId && l.returnedAt === null && !l.lost)) {
+     throw new Error(`${item.name} は貸出中`);
+   }
+-  if (member.status !== "active") {
++  if (!canBorrow(member.status)) {
+     throw new Error(`${member.name} は ${member.status} なので借りられない`);
+   }
+   if (member.activeLoanCount >= config.maxActiveLoans) {
+diff --git a/src/types.ts b/src/types.ts
+index 2af2af7..2290ca8 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -13,12 +13,21 @@ export type Item = {
+   purchasedAt: string; // YYYY-MM-DD
+ };
+ 
++// 部員の状態。JSON 上の文字列値はそのまま
++export type MemberStatus = "active" | "inactive" | "graduated" | "withdrawn";
++
++export const MEMBER_STATUSES: readonly MemberStatus[] = ["active", "inactive", "graduated", "withdrawn"];
++
++export function isMemberStatus(value: unknown): value is MemberStatus {
++  return MEMBER_STATUSES.some((s) => s === value);
++}
++
+ export type Member = {
+   id: string;
+   name: string;
+   grade: number;
+   activeLoanCount: number; // lend / giveBack で更新する
+-  status: string; // "active" | "inactive" (休部中) | "graduated"
++  status: MemberStatus; // inactive = 休部中, withdrawn = 退部
+ };
+ 
+ export type Loan = {
+diff --git a/src/views.ts b/src/views.ts
+index 4a98d70..aec4423 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -1,5 +1,5 @@
+ import { CATEGORY_LABELS } from "./types.ts";
+-import type { Db, Item } from "./types.ts";
++import type { Db, Item, MemberStatus } from "./types.ts";
+ 
+ function categoryLabel(item: Item): string {
+   return CATEGORY_LABELS.find((c) => c.category === item.category)?.label ?? item.category;
+@@ -15,10 +15,16 @@ export function renderItems(db: Db): string {
+     .join("\n");
+ }
+ 
+-const STATUS_LABELS: Record<string, string> = { active: "", inactive: " [休部中]", graduated: " [卒業]" };
++const STATUS_LABELS: Record<MemberStatus, string> = {
++  active: "",
++  inactive: " [休部中]",
++  graduated: " [卒業]",
++  withdrawn: " [退部]",
++};
+ 
+ export function renderMembers(db: Db): string {
+   return db.members
+-    .map((m) => `${m.id}\t${m.name} (${m.grade}年)${STATUS_LABELS[m.status] ?? ""}\t貸出中 ${m.activeLoanCount} 件`)
++    .filter((m) => m.status !== "withdrawn") // 退部者は一覧に出さない
++    .map((m) => `${m.id}\t${m.name} (${m.grade}年)${STATUS_LABELS[m.status]}\t貸出中 ${m.activeLoanCount} 件`)
+     .join("\n");
+ }

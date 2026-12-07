@@ -1,0 +1,5 @@
+{
+  items: Item[];
+  members: Member[];
+  loans: Loan[];
+}

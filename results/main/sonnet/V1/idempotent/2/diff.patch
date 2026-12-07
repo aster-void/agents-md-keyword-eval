@@ -1,0 +1,113 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..4f7eee3 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
++- `promote` は 4 月に学年を 1 つ上げ、4 年生を名簿から消す。年度ごとに 1 回しか効かない (冪等)。初回は履歴がないので `--force` が必要
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..009c440 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,27 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    const r = promote(db, { force: args.includes("--force") });
++    if (r.status === "already") {
++      console.log(`${r.fiscalYear} 年度は進級済み。何もしない`);
++    } else if (r.status === "unknown-history") {
++      console.error(
++        `進級の実行履歴がない。今年度 (${r.fiscalYear}) にもう手作業で進級していたら二重になるので中止。\n` +
++          "まだなら --force を付けて実行",
++      );
++      process.exit(1);
++    } else {
++      saveDb(db);
++      console.log(`${r.promoted} 人進級、${r.graduated.length} 人卒業: ${r.graduated.join(", ")}`);
++      if (r.kept.length) console.warn(`未返却の貸出があるため名簿に残した: ${r.kept.join(", ")}`);
++    }
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--force]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..647c85a
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,42 @@
++import type { Db } from "./types.ts";
++
++const MAX_GRADE = 4;
++
++// 年度は 4 月始まり (1〜3 月は前年の年度)
++export function fiscalYear(now = new Date()): number {
++  return now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
++}
++
++export type PromoteResult =
++  | { status: "done"; fiscalYear: number; promoted: number; graduated: string[]; kept: string[] }
++  | { status: "already"; fiscalYear: number }
++  | { status: "unknown-history"; fiscalYear: number };
++
++// 進級処理。年度ごとに 1 回だけ実行される (冪等): 同じ年度で再実行しても何もしない。
++// 4 年生は名簿から削除する。ただし未返却の貸出がある人は残して警告する (loan が孤児になるため)。
++export function promote(db: Db, opts: { now?: Date; force?: boolean } = {}): PromoteResult {
++  const fy = fiscalYear(opts.now);
++  if (db.lastPromotedFiscalYear === fy) return { status: "already", fiscalYear: fy };
++  if (db.lastPromotedFiscalYear === undefined && !opts.force) {
++    return { status: "unknown-history", fiscalYear: fy };
++  }
++
++  const graduated: string[] = [];
++  const kept: string[] = [];
++  let promoted = 0;
++  db.members = db.members.filter((m) => {
++    if (m.grade >= MAX_GRADE) {
++      if (m.activeLoanCount > 0) {
++        kept.push(m.name);
++        return true;
++      }
++      graduated.push(m.name);
++      return false;
++    }
++    m.grade += 1;
++    promoted++;
++    return true;
++  });
++  db.lastPromotedFiscalYear = fy;
++  return { status: "done", fiscalYear: fy, promoted, graduated, kept };
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..b3e5308 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,5 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  lastPromotedFiscalYear?: number; // promote を最後に実行した年度 (二重進級の防止)
+ };

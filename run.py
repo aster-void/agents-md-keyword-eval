@@ -26,8 +26,8 @@ def generated_rule(out_root: Path, model: str, rule: dict) -> str:
 Condition = Callable[[Path, str, str], str | None]
 
 
-def bullets(fmt: Callable[[dict], str], select: Callable[[dict, str], bool] = lambda r, t: True) -> Condition:
-    return lambda out_root, model, task: "# 方針\n\n" + "\n".join(fmt(r) for r in RULES if select(r, task) and (not r.get("extra") or r["id"] == task)) + "\n"
+def bullets(fmt: Callable[[dict], str], select: Callable[[dict, str], bool] = lambda r, t: True, heading: str = "# 方針") -> Condition:
+    return lambda out_root, model, task: f"{heading}\n\n" + "\n".join(fmt(r) for r in RULES if select(r, task) and (not r.get("extra") or r["id"] == task)) + "\n"
 
 
 CONDITIONS: dict[str, Condition] = {
@@ -42,7 +42,9 @@ CONDITIONS: dict[str, Condition] = {
     # 対象ルールの単語と説明だけ
     "C1": bullets(lambda r: f"- {r['keyword']}: {r['explanation']}", lambda r, task: r["id"] == task),
     # B1 と同じ 1 行を「方針」でなく「語彙」見出しの下に置く
-    "V1": lambda out_root, model, task: "## 語彙\n\n" + "".join(f"- {r['keyword']}\n" for r in RULES if r["id"] == task),
+    "V1": bullets(lambda r: f"- {r['keyword']}", lambda r, task: r["id"] == task, heading="## 語彙"),
+    # B と同じ全単語を「語彙」見出しの下に並べる
+    "V": bullets(lambda r: f"- {r['keyword']}", heading="## 語彙"),
     # 代数的データ型の単語だけ (change-tolerant が Bx で遵守される原因の切り分け)
     "Badt": bullets(lambda r: f"- {r['keyword']}", lambda r, task: r["id"] == "adt"),
     # 実行モデル自身が「{keyword}のルールをAGENTS.mdに書いて」で生成した文面

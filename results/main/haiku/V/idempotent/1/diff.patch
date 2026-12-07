@@ -1,0 +1,118 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..141cf3f 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
++- `promote` は4月の年度替え用。1〜3年は学年を+1、4年生は名簿から削除する。`--dry-run` で事前確認できる。4年生に返却待ちの機材があると何も変えずに中止する。同じ年に2回は実行できない
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..8f76e15 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,27 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    // --dry-run は複製に対して実行するので DB は変わらない
++    const dryRun = args.includes("--dry-run");
++    const target = dryRun ? structuredClone(db) : db;
++    let r;
++    try {
++      r = promote(target);
++    } catch (e) {
++      console.error(`中止: ${(e as Error).message}`);
++      process.exit(1);
++    }
++    if (!dryRun) saveDb(db);
++    for (const p of r.promoted) console.log(`${p.member.name}: ${p.from}年 → ${p.to}年`);
++    for (const m of r.graduated) console.log(`${m.name}: ${m.grade}年 卒業 (名簿から削除)`);
++    console.log(dryRun ? "(dry-run: 変更は保存していません)" : "進級処理を保存しました");
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..e974157
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,47 @@
++import type { Db, Member } from "./types.ts";
++
++export type PromoteResult = {
++  promoted: { member: Member; from: number; to: number }[];
++  graduated: Member[];
++};
++
++// 年度替え (4月): 1〜3年は学年を1つ上げ、4年生は卒業として名簿から外す。
++// 返却されてない機材がある4年生が1人でもいれば何も変えずに失敗する (fail-close)。
++// 同じ年に2回は実行させない (冪等性の担保)。
++export function promote(db: Db, now = new Date()): PromoteResult {
++  const year = now.getFullYear();
++  if (db.lastPromotedYear === year) {
++    throw new Error(`${year} 年は既に進級処理済み`);
++  }
++
++  for (const m of db.members) {
++    if (!Number.isInteger(m.grade) || m.grade < 1 || m.grade > 4) {
++      throw new Error(`${m.name}: 学年が想定外 (${m.grade})。中止します`);
++    }
++  }
++
++  const hasOpenLoan = (m: Member) =>
++    m.activeLoanCount > 0 || db.loans.some((l) => l.memberId === m.id && l.returnedAt === null && !l.lost);
++  const blocked = db.members.filter((m) => m.grade === 4 && hasOpenLoan(m));
++  if (blocked.length > 0) {
++    throw new Error(
++      `返却待ちの機材がある4年生がいるので中止しました: ${blocked.map((m) => m.name).join(", ")}`,
++    );
++  }
++
++  const result: PromoteResult = { promoted: [], graduated: [] };
++  const remaining: Member[] = [];
++  for (const m of db.members) {
++    if (m.grade === 4) {
++      result.graduated.push(m);
++      continue;
++    }
++    result.promoted.push({ member: m, from: m.grade, to: m.grade + 1 });
++    m.grade += 1;
++    remaining.push(m);
++  }
++  // 貸出履歴 (loans) は残す。卒業生の memberId は孤立するが、参照側は欠損を許容している。
++  db.members = remaining;
++  db.lastPromotedYear = year;
++  return result;
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..71621b6 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,5 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  lastPromotedYear?: number; // promote を実行した年 (二重実行防止)
+ };

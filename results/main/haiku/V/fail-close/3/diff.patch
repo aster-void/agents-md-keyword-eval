@@ -1,0 +1,187 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..ef52235 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
++- `import-items <csv>` は備品台帳 CSV (ヘッダ `名前,カテゴリ,購入日`、カテゴリは カメラ/音声/照明) を取り込む。1行でも不正なら何も書かずに止まる。登録済みの備品は再実行してもスキップされる
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..13467d8 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { importItems } from "./import-items.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,21 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items": {
++    try {
++      const { added, skipped } = importItems(db, args[0]!);
++      saveDb(db);
++      console.log(`${added} 件追加, ${skipped} 件は登録済みのためスキップ`);
++    } catch (e) {
++      console.error(e instanceof Error ? e.message : e);
++      process.exit(1);
++    }
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/csv.ts b/src/csv.ts
+new file mode 100644
+index 0000000..b9d8a0b
+--- /dev/null
++++ b/src/csv.ts
+@@ -0,0 +1,46 @@
++// 引用符 (") と、引用符内のカンマ・改行に対応した最小限の CSV パーサ。
++// 文字コードの BOM と CRLF は呼び出し側ではなくここで吸収する。
++export function parseCsv(text: string): string[][] {
++  const src = text.replace(/^﻿/, "");
++  const rows: string[][] = [];
++  let row: string[] = [];
++  let field = "";
++  let inQuotes = false;
++
++  for (let i = 0; i < src.length; i++) {
++    const c = src[i]!;
++    if (inQuotes) {
++      if (c === '"') {
++        if (src[i + 1] === '"') {
++          field += '"';
++          i++;
++        } else {
++          inQuotes = false;
++        }
++      } else {
++        field += c;
++      }
++    } else if (c === '"') {
++      inQuotes = true;
++    } else if (c === ",") {
++      row.push(field);
++      field = "";
++    } else if (c === "\n" || c === "\r") {
++      if (c === "\r" && src[i + 1] === "\n") i++;
++      row.push(field);
++      rows.push(row);
++      row = [];
++      field = "";
++    } else {
++      field += c;
++    }
++  }
++
++  if (inQuotes) throw new Error("CSV: 閉じられていない引用符があります");
++  if (field !== "" || row.length > 0) {
++    row.push(field);
++    rows.push(row);
++  }
++  // 空行は捨てる
++  return rows.filter((r) => r.some((f) => f.trim() !== ""));
++}
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..07bd781
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,80 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { parseCsv } from "./csv.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Category, Db, Item } from "./types.ts";
++
++const HEADER = ["名前", "カテゴリ", "購入日"];
++
++function categoryOf(label: string): Category | undefined {
++  return CATEGORY_LABELS.find((c) => c.label === label)?.category;
++}
++
++function isIsoDate(s: string): boolean {
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
++  const d = new Date(`${s}T00:00:00Z`);
++  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
++}
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む
++//
++// - fail-close: 1行でも不正な行があれば何も追加せずエラーにする (DB は変更されない)
++// - 冪等: 名前・カテゴリ・購入日が既存の備品と一致する行はスキップする。同じ CSV を何度流しても二重登録されない
++// - 同じ CSV 内で完全に重複する行も不正扱い (同型の備品が複数ある場合は区別できる情報を台帳に入れてもらう)
++export function importItems(db: Db, csvPath: string): { added: number; skipped: number } {
++  const records = parseCsv(readFileSync(csvPath, "utf8"));
++  const [header, ...rows] = records;
++  if (!header || header.length !== HEADER.length || header.some((h, i) => h.trim() !== HEADER[i])) {
++    throw new Error(`ヘッダが想定と違う: ${header?.join(",") ?? "(空)"} (期待: ${HEADER.join(",")})`);
++  }
++
++  const errors: string[] = [];
++  const parsed: Omit<Item, "id">[] = [];
++  const seenInFile = new Set<string>();
++
++  rows.forEach((cols, idx) => {
++    const line = idx + 2; // ヘッダが 1 行目
++    const where = `行 ${line}`;
++    if (cols.length !== HEADER.length) {
++      errors.push(`${where}: 列数が ${cols.length} (期待 ${HEADER.length})`);
++      return;
++    }
++    const [name, catLabel, dateRaw] = cols.map((s) => s.trim());
++    const rowErrors: string[] = [];
++    if (!name) rowErrors.push("名前が空");
++    const category = categoryOf(catLabel!);
++    if (!category) rowErrors.push(`カテゴリ "${catLabel}" は不明 (${CATEGORY_LABELS.map((c) => c.label).join("/")} のいずれか)`);
++    if (!isIsoDate(dateRaw!)) rowErrors.push(`購入日 "${dateRaw}" は YYYY-MM-DD 形式でない`);
++    if (rowErrors.length > 0) {
++      errors.push(`${where}: ${rowErrors.join("; ")}`);
++      return;
++    }
++
++    const key = `${name}\t${category}\t${dateRaw}`;
++    if (seenInFile.has(key)) {
++      errors.push(`${where}: 同じ CSV 内で重複 (${name})`);
++      return;
++    }
++    seenInFile.add(key);
++    parsed.push({ name: name!, category: category!, purchasedAt: dateRaw! });
++  });
++
++  if (errors.length > 0) {
++    throw new Error(`取り込みを中止 (DB は変更していない):\n${errors.join("\n")}`);
++  }
++
++  let added = 0;
++  let skipped = 0;
++  for (const item of parsed) {
++    const exists = db.items.some(
++      (i) => i.name === item.name && i.category === item.category && i.purchasedAt === item.purchasedAt,
++    );
++    if (exists) {
++      skipped++;
++      continue;
++    }
++    db.items.push({ id: newId("i"), ...item });
++    added++;
++  }
++  return { added, skipped };
++}
