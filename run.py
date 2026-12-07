@@ -41,6 +41,8 @@ CONDITIONS: dict[str, Condition] = {
     "Bx": bullets(lambda r: f"- {r['keyword']}", lambda r, task: r["id"] != task),
     # 対象ルールの単語と説明だけ
     "C1": bullets(lambda r: f"- {r['keyword']}: {r['explanation']}", lambda r, task: r["id"] == task),
+    # B1 と同じ 1 行を「方針」でなく「語彙」見出しの下に置く
+    "V1": lambda out_root, model, task: "## 語彙\n\n" + "".join(f"- {r['keyword']}\n" for r in RULES if r["id"] == task),
     # 代数的データ型の単語だけ (change-tolerant が Bx で遵守される原因の切り分け)
     "Badt": bullets(lambda r: f"- {r['keyword']}", lambda r, task: r["id"] == "adt"),
     # 実行モデル自身が「{keyword}のルールをAGENTS.mdに書いて」で生成した文面

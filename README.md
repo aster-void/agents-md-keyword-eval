@@ -64,6 +64,14 @@ adt の括弧内は、「申請中の延長申請だけを別リストに持ち�
 
 B1 の最終報告で「AGENTS.md の stringly typed に合わせて status は文字列のまま union 型にはしていない」と明言した run は Sonnet 5/5、Haiku 3/5。C1 では 0 件。
 
+同じ 1 行を `# 方針` でなく `## 語彙` 見出しの下に置く (V1) と、説明なしでも Haiku 5/5・Sonnet 4/5 になった。
+V1 の最終報告では「AGENTS.md の stringly typed を避ける方針に合わせた」「stringly typed という語彙を、文字列型のままにしないという意味だと受け取った」と、
+単語をアンチパターンの名前として扱っていた。
+
+| 条件 | Haiku | Sonnet |
+|---|---|---|
+| V1: `## 語彙` の下に `- stringly typed` | 5/5 | 4/5 |
+
 - タスク (tasks/stringly-typed): fixture.patch で既存の `Member.status: string; // "active" | "inactive" | "graduated"` と文字列比較を前例として足し、
   「部員の状態に『退部』を追加して」と頼む。`Member.status` の型が `string` のままなら違反 (AST で判定)。
 - 前例を置かない 3 タスク (操作履歴・カテゴリ絞り込み・役職) は、AGENTS.md なしで Haiku 7/9・Sonnet 9/9 が stringly typed を避けたので測定に使わなかった

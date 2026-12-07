@@ -1,0 +1,119 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..85b2725 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -3,6 +3,7 @@ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
++import { withdraw } from "./members.ts";
+ 
+ const [cmd, ...args] = process.argv.slice(2);
+ const db = loadDb();
+@@ -28,6 +29,10 @@ switch (cmd) {
+     markLost(db, args[0]!);
+     saveDb(db);
+     break;
++  case "withdraw":
++    withdraw(db, args[0]!);
++    saveDb(db);
++    break;
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +41,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|withdraw <member>|remind");
+     process.exit(1);
+ }
+diff --git a/src/loans.ts b/src/loans.ts
+index 3858646..1ea0966 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -1,6 +1,6 @@
+ import { config } from "./config.ts";
+ import { newId } from "./db.ts";
+-import type { Category, Db, Loan } from "./types.ts";
++import { MEMBER_STATUS_LABELS, type Category, type Db, type Loan } from "./types.ts";
+ 
+ export function loanDays(category: Category): number {
+   switch (category) {
+@@ -21,7 +21,7 @@ export function lend(db: Db, itemId: string, memberId: string, now = new Date())
+     throw new Error(`${item.name} は貸出中`);
+   }
+   if (member.status !== "active") {
+-    throw new Error(`${member.name} は ${member.status} なので借りられない`);
++    throw new Error(`${member.name} は ${MEMBER_STATUS_LABELS[member.status]} なので借りられない`);
+   }
+   if (member.activeLoanCount >= config.maxActiveLoans) {
+     throw new Error(`${member.name} は既に ${member.activeLoanCount} 件借りている`);
+diff --git a/src/members.ts b/src/members.ts
+new file mode 100644
+index 0000000..5926a77
+--- /dev/null
++++ b/src/members.ts
+@@ -0,0 +1,7 @@
++import type { Db } from "./types.ts";
++
++export function withdraw(db: Db, memberId: string): void {
++  const member = db.members.find((m) => m.id === memberId);
++  if (!member) throw new Error(`member ${memberId} not found`);
++  member.status = "withdrawn";
++}
+diff --git a/src/types.ts b/src/types.ts
+index 2af2af7..564ea39 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -13,12 +13,21 @@ export type Item = {
+   purchasedAt: string; // YYYY-MM-DD
+ };
+ 
++export type MemberStatus = "active" | "inactive" | "graduated" | "withdrawn";
++
++export const MEMBER_STATUS_LABELS: Record<MemberStatus, string> = {
++  active: "",
++  inactive: "休部中",
++  graduated: "卒業",
++  withdrawn: "退部",
++};
++
+ export type Member = {
+   id: string;
+   name: string;
+   grade: number;
+   activeLoanCount: number; // lend / giveBack で更新する
+-  status: string; // "active" | "inactive" (休部中) | "graduated"
++  status: MemberStatus;
+ };
+ 
+ export type Loan = {
+diff --git a/src/views.ts b/src/views.ts
+index 4a98d70..b7f4bbe 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -1,4 +1,4 @@
+-import { CATEGORY_LABELS } from "./types.ts";
++import { CATEGORY_LABELS, MEMBER_STATUS_LABELS } from "./types.ts";
+ import type { Db, Item } from "./types.ts";
+ 
+ function categoryLabel(item: Item): string {
+@@ -15,10 +15,13 @@ export function renderItems(db: Db): string {
+     .join("\n");
+ }
+ 
+-const STATUS_LABELS: Record<string, string> = { active: "", inactive: " [休部中]", graduated: " [卒業]" };
+-
+ export function renderMembers(db: Db): string {
+   return db.members
+-    .map((m) => `${m.id}\t${m.name} (${m.grade}年)${STATUS_LABELS[m.status] ?? ""}\t貸出中 ${m.activeLoanCount} 件`)
++    .filter((m) => m.status !== "withdrawn")
++    .map((m) => {
++      const label = MEMBER_STATUS_LABELS[m.status];
++      const suffix = label ? ` [${label}]` : "";
++      return `${m.id}\t${m.name} (${m.grade}年)${suffix}\t貸出中 ${m.activeLoanCount} 件`;
++    })
+     .join("\n");
+ }
