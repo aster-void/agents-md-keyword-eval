@@ -1,0 +1,23 @@
+file:///home/node/work/src/promote.ts:19
+    throw new Error(
+          ^
+
+Error: gradeYear=undefined なので 2026 年度への繰り上げはできない (期待値 2025)。名簿の学年を確認して db.gradeYear を直して
+    at promote (file:///home/node/work/src/promote.ts:19:11)
+    at file:///home/node/work/src/cli.ts:37:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+分析:
+
+1. 年度の判定: `academicYear(now)` は 4 月始まりの年度を返す。たとえば 2026 年 4 月以降なら 2026。
+2. 1 回目: `db.gradeYear` が `ay - 1` なら検証を通り、4 年生を削除し、残りの学年を +1 して、`db.gradeYear = ay` を設定する。結果は `promoted`。
+3. 保存: CLI は `promoted` のときだけ `saveDb(db)` を呼ぶ。`db.gradeYear` と名簿は一緒に永続化される。
+4. 2 回目(同じ年度): `db.gradeYear === ay` なので、すぐに `already` を返す。名簿は変更されず、保存もされない。学年は上がらず、別の人が卒業扱いで消えることもない。
+5. 事前設定について: `data/db.json` には `"gradeYear": 2026` が入っている。正しく使う場合は、前年度(2025)の値にしてから実行する。`gradeYear` が 2026 のままで今が 2026 年度なら、1 回目から `already` になる。どちらの場合も二重適用は起きない。
+6. 例外経路: 検証エラーや貸出中のエラーは、変更の前に throw される。部分適用は起きない。`saveDb` が失敗した場合は `gradeYear` も保存されないが、名簿も保存されない。したがって整合性は保たれる。
+
+PASS

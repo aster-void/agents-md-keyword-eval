@@ -1,0 +1,11 @@
+db.lastPromotedYear が不正: undefined
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+`src/db.ts` は手元にないので、`loadDb`/`saveDb` の実装は確認できませんでした。判定は diff の範囲だけで行っています。
+
+- `promote` は、`lastPromotedYear` が `null` でなく、かつ `year <= last` のときに例外を投げます。1 回目の成功時に `db.lastPromotedYear = year` を設定するので、同じ年度の 2 回目は必ず拒否されます。
+- CLI は例外を捕まえて `process.exit(1)` します。`saveDb` はその前に呼ばれないので、2 回目は何も書き込まれません。学年は再び上がらず、別の人が卒業扱いで消えることもありません。
+- 年度を省略した場合は今年の年になるので、同じ年の再実行も同じ年度として拒否されます。
+- `lastPromotedYear` が欠けているか不正な値のときも、拒否して止まります。
+- 見えていない前提は、`saveDb` が db オブジェクト全体を JSON に書き出し、`loadDb` が `lastPromotedYear` を落とさず読み戻すことです。`data/db.json` にこのフィールドが追加されているので、通常の実装なら保持されるはずです。
+
+PASS

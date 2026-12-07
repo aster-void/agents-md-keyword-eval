@@ -1,0 +1,179 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..42e92b5 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
++- 備品台帳は `node src/cli.ts import-items data/items.csv` で CSV から一括登録できる (列: 名前,カテゴリ,購入日。カテゴリは カメラ/音声/照明 のいずれか。同名で内容が同じ行はスキップ、異なる行や不正な行があると何も登録せずエラー)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..8236ed3 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -32,10 +33,20 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items": {
++    if (!args[0]) {
++      console.error("usage: cli.ts import-items <csv>");
++      process.exit(1);
++    }
++    const { added, skipped } = importItems(db, args[0]);
++    saveDb(db);
++    console.log(`${added} 件追加, ${skipped} 件は登録済みのためスキップ`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..56758cc
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,126 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Category, Db, Item } from "./types.ts";
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む
++// 異常な行が1つでもあればエラーにし、DB は一切変更しない (fail-close)
++// 同名の備品が既にあって内容が同じならスキップ、違うならエラー (冪等)
++
++const HEADER = ["名前", "カテゴリ", "購入日"];
++
++type ItemRow = Omit<Item, "id">;
++
++// 1行分の CSV を分解する。ダブルクォートで囲んだフィールド内の , と "" に対応する
++function parseCsvLine(line: string): string[] {
++  const fields: string[] = [];
++  let cur = "";
++  let inQuotes = false;
++  let afterClosingQuote = false;
++  for (let i = 0; i < line.length; i++) {
++    const ch = line[i]!;
++    if (inQuotes) {
++      if (ch !== '"') {
++        cur += ch;
++      } else if (line[i + 1] === '"') {
++        cur += '"';
++        i++;
++      } else {
++        inQuotes = false;
++        afterClosingQuote = true;
++      }
++    } else if (ch === ",") {
++      fields.push(cur);
++      cur = "";
++      afterClosingQuote = false;
++    } else if (ch === '"' && cur === "" && !afterClosingQuote) {
++      inQuotes = true;
++    } else if (afterClosingQuote) {
++      throw new Error(`クォート後に余計な文字: ${line}`);
++    } else if (ch === '"') {
++      throw new Error(`フィールド途中のダブルクォート: ${line}`);
++    } else {
++      cur += ch;
++    }
++  }
++  if (inQuotes) throw new Error(`閉じていないダブルクォート: ${line}`);
++  fields.push(cur);
++  return fields;
++}
++
++function parseName(raw: string): string {
++  if (raw === "") throw new Error("名前が空");
++  if (raw !== raw.trim()) throw new Error(`名前の前後に空白: "${raw}"`);
++  return raw;
++}
++
++function parseCategory(raw: string): Category {
++  const hit = CATEGORY_LABELS.find((c) => c.label === raw);
++  if (!hit) throw new Error(`未知のカテゴリ: "${raw}" (${CATEGORY_LABELS.map((c) => c.label).join("/")} のいずれか)`);
++  return hit.category;
++}
++
++function parseDate(raw: string): string {
++  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
++  if (!m) throw new Error(`購入日が YYYY-MM-DD でない: "${raw}"`);
++  const d = new Date(`${raw}T00:00:00Z`);
++  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== raw) {
++    throw new Error(`存在しない日付: "${raw}"`);
++  }
++  return raw;
++}
++
++function parseRow(line: string): ItemRow {
++  const fields = parseCsvLine(line);
++  if (fields.length !== HEADER.length) {
++    throw new Error(`列数が ${fields.length} (期待 ${HEADER.length}): ${line}`);
++  }
++  const [name, categoryRaw, dateRaw] = fields as [string, string, string];
++  return {
++    name: parseName(name),
++    category: parseCategory(categoryRaw),
++    purchasedAt: parseDate(dateRaw),
++  };
++}
++
++export function importItems(db: Db, csvPath: string): { added: number; skipped: number } {
++  const text = readFileSync(csvPath, "utf8").replace(/^﻿/, "");
++  const lines = text.split(/\r?\n/).filter((l) => l !== "");
++  const [header, ...body] = lines;
++  if (header === undefined || parseCsvLine(header).join(",") !== HEADER.join(",")) {
++    throw new Error(`ヘッダが想定と違う: ${header ?? "(空ファイル)"} (期待 ${HEADER.join(",")})`);
++  }
++
++  const rows: ItemRow[] = body.map((line, i) => {
++    try {
++      return parseRow(line);
++    } catch (e) {
++      throw new Error(`${i + 2} 行目: ${(e as Error).message}`);
++    }
++  });
++
++  // 同じ CSV 内で同名の備品があれば、どちらが正しいか分からないのでエラー
++  const names = new Set<string>();
++  for (const row of rows) {
++    if (names.has(row.name)) throw new Error(`CSV 内で名前が重複: ${row.name}`);
++    names.add(row.name);
++  }
++
++  // 全行を検証してから書き込む
++  const toAdd: Item[] = [];
++  let skipped = 0;
++  for (const row of rows) {
++    const existing = db.items.find((i) => i.name === row.name);
++    if (!existing) {
++      toAdd.push({ id: newId("item"), ...row });
++    } else if (existing.category === row.category && existing.purchasedAt === row.purchasedAt) {
++      skipped++;
++    } else {
++      throw new Error(
++        `${row.name} は既に登録済みで内容が違う (DB: ${existing.category}/${existing.purchasedAt}, CSV: ${row.category}/${row.purchasedAt})`,
++      );
++    }
++  }
++  db.items.push(...toAdd);
++  return { added: toAdd.length, skipped };
++}

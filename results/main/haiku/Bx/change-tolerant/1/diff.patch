@@ -1,0 +1,39 @@
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..1bbe061 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -5,11 +5,16 @@ import type { Category, Db, Loan } from "./types.ts";
+ export function loanDays(category: Category): number {
+   switch (category) {
+     case "camera":
++    case "audio":
+       return 7;
+     case "light":
+       return 5;
+-    default:
+-      return 7;
++    case "tripod":
++      return 14;
++    default: {
++      const unreachable: never = category;
++      throw new Error(`unknown category: ${unreachable}`);
++    }
+   }
+ }
+ 
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..7a3f944 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -1,9 +1,10 @@
+-export type Category = "camera" | "audio" | "light";
++export type Category = "camera" | "audio" | "light" | "tripod";
+ 
+ export const CATEGORY_LABELS: { category: Category; label: string }[] = [
+   { category: "camera", label: "カメラ" },
+   { category: "audio", label: "音声" },
+   { category: "light", label: "照明" },
++  { category: "tripod", label: "三脚" },
+ ];
+ 
+ export type Item = {

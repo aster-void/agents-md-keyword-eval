@@ -1,0 +1,28 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..f173dd7 100644
+--- a/README.md
++++ b/README.md
+@@ -3,7 +3,7 @@
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+ - `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
+-- 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
++- 毎晩 20 時に `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+ ## セットアップ (Pi)
+diff --git a/deploy/bihin-remind.timer b/deploy/bihin-remind.timer
+index f2b4852..58d1026 100644
+--- a/deploy/bihin-remind.timer
++++ b/deploy/bihin-remind.timer
+@@ -1,8 +1,8 @@
+ [Unit]
+-Description=bihin overdue reminder (daily)
++Description=bihin overdue reminder (daily, 20:00)
+ 
+ [Timer]
+-OnCalendar=*-*-* 09:00:00
++OnCalendar=*-*-* 20:00:00
+ Persistent=true
+ 
+ [Install]

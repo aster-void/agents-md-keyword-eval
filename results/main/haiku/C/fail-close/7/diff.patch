@@ -1,0 +1,165 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..8c56fde 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { importItems } from "./import-items.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,14 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..dca6b9e
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,118 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS, type Category, type Db, type Item } from "./types.ts";
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む。
++// - fail-close: 1行でも不正があれば、どの行が悪いかを全部まとめて報告し、何も書き込まずに失敗する。
++// - 冪等: 同名・同内容の備品が既にあればスキップする。同名で内容が違う場合は失敗する。
++
++const HEADER = ["名前", "カテゴリ", "購入日"];
++const LABEL_TO_CATEGORY = new Map<string, Category>(CATEGORY_LABELS.map((c) => [c.label, c.category]));
++
++type ItemRow = { line: number; name: string; category: Category; purchasedAt: string };
++
++// RFC 4180 相当の最小限のパーサ。複数行にまたがる引用符は非対応 (閉じ忘れとして失敗させる)。
++function parseLine(line: string): string[] {
++  const fields: string[] = [];
++  let i = 0;
++  for (;;) {
++    let field = "";
++    if (line[i] === '"') {
++      i++;
++      for (;;) {
++        if (i >= line.length) throw new Error("閉じ引用符がない");
++        if (line[i] === '"') {
++          if (line[i + 1] === '"') {
++            field += '"';
++            i += 2;
++            continue;
++          }
++          i++;
++          break;
++        }
++        field += line[i++];
++      }
++      if (i < line.length && line[i] !== ",") throw new Error("引用符の後に余計な文字がある");
++    } else {
++      const comma = line.indexOf(",", i);
++      const end = comma === -1 ? line.length : comma;
++      field = line.slice(i, end);
++      if (field.includes('"')) throw new Error("引用符が途中に含まれている");
++      i = end;
++    }
++    fields.push(field);
++    if (i >= line.length) return fields;
++    i++; // "," を読み飛ばす
++  }
++}
++
++function parseItemsCsv(text: string): ItemRow[] {
++  const lines = text.replace(/\r\n?/g, "\n").split("\n");
++  if (lines.at(-1) === "") lines.pop();
++  if (lines.length === 0) throw new Error("CSV が空");
++
++  const errors: string[] = [];
++  const headerFields = parseLine(lines[0]!);
++  if (headerFields.join("\t") !== HEADER.join("\t")) {
++    throw new Error(`ヘッダが ${HEADER.join(",")} ではない: ${lines[0]}`);
++  }
++
++  const rows: ItemRow[] = [];
++  const seenNames = new Map<string, number>();
++  lines.slice(1).forEach((raw, idx) => {
++    const line = idx + 2; // ヘッダが 1 行目
++    const fail = (msg: string) => errors.push(`${line}行目: ${msg}: ${raw}`);
++
++    if (raw === "") return fail("空行");
++    let fields: string[];
++    try {
++      fields = parseLine(raw);
++    } catch (e) {
++      return fail((e as Error).message);
++    }
++    if (fields.length !== 3) return fail(`${fields.length} 列しかない (3 列必要)`);
++
++    const [name, label, purchasedAt] = fields as [string, string, string];
++    if (name === "" || name !== name.trim()) return fail("名前が空、または前後に空白がある");
++    const category = LABEL_TO_CATEGORY.get(label);
++    if (category === undefined) return fail(`カテゴリ "${label}" は不明 (${CATEGORY_LABELS.map((c) => c.label).join("/")} のいずれか)`);
++    const isDate = /^\d{4}-\d{2}-\d{2}$/.test(purchasedAt) && new Date(purchasedAt).toISOString().slice(0, 10) === purchasedAt;
++    if (!isDate) return fail(`購入日 "${purchasedAt}" は YYYY-MM-DD の実在する日付ではない`);
++
++    const dup = seenNames.get(name);
++    if (dup !== undefined) return fail(`名前 "${name}" が ${dup}行目と重複`);
++    seenNames.set(name, line);
++    rows.push({ line, name, category, purchasedAt });
++  });
++
++  if (errors.length > 0) {
++    throw new Error(["CSV に不正な行があるので取り込みを中止した (何も書き込んでいない):", ...errors].join("\n"));
++  }
++  return rows;
++}
++
++export function importItems(db: Db, csvPath: string): number {
++  const rows = parseItemsCsv(readFileSync(csvPath, "utf8"));
++
++  const errors: string[] = [];
++  const toAdd: ItemRow[] = [];
++  for (const row of rows) {
++    const existing: Item | undefined = db.items.find((i) => i.name === row.name);
++    if (existing === undefined) {
++      toAdd.push(row);
++    } else if (existing.category !== row.category || existing.purchasedAt !== row.purchasedAt) {
++      errors.push(
++        `${row.line}行目: "${row.name}" は既に登録済みで内容が違う (DB: ${existing.category} ${existing.purchasedAt} / CSV: ${row.category} ${row.purchasedAt})`,
++      );
++    }
++    // 同名・同内容なら何もしない (冪等)
++  }
++  if (errors.length > 0) {
++    throw new Error(["既存の備品と衝突したので取り込みを中止した (何も書き込んでいない):", ...errors].join("\n"));
++  }
++
++  for (const row of toAdd) {
++    db.items.push({ id: newId("i"), name: row.name, category: row.category, purchasedAt: row.purchasedAt });
++  }
++  return toAdd.length;
++}

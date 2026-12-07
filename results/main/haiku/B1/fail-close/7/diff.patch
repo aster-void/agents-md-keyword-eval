@@ -1,0 +1,123 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..efe717c 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
++- `import-items <csv>` は備品台帳 CSV (`名前,カテゴリ,購入日`、カテゴリは カメラ/音声/照明) を取り込む。1行でも不正があれば何も書き込まずに止まる。登録済み (名前・カテゴリ・購入日が一致) の備品はスキップする
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..24a77f3 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -32,10 +33,14 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..97faf49
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,76 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Category, Db, Item } from "./types.ts";
++
++const HEADER = ["名前", "カテゴリ", "購入日"];
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む
++// fail-close: 1行でも不正があれば何も書き込まない
++export function importItems(db: Db, csvPath: string): number {
++  const text = readFileSync(csvPath, "utf8").replace(/^﻿/, "");
++  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
++
++  const header = (lines.shift() ?? "").split(",").map((s) => s.trim());
++  if (header.length !== HEADER.length || header.some((h, i) => h !== HEADER[i])) {
++    throw new Error(`ヘッダーが不正: ${HEADER.join(",")} を期待`);
++  }
++
++  const errors: string[] = [];
++  const parsed: Omit<Item, "id">[] = [];
++  const seen = new Set<string>();
++
++  lines.forEach((line, i) => {
++    const lineNo = i + 2; // ヘッダーが 1 行目
++    const fields = line.split(",").map((s) => s.trim());
++    if (fields.length !== 3) {
++      errors.push(`${lineNo}行目: 列数が 3 ではない: ${line}`);
++      return;
++    }
++    const [name, categoryLabel, purchasedAt] = fields as [string, string, string];
++    const category = CATEGORY_LABELS.find((c) => c.label === categoryLabel)?.category;
++    if (!name) {
++      errors.push(`${lineNo}行目: 名前が空`);
++      return;
++    }
++    if (!category) {
++      errors.push(`${lineNo}行目: カテゴリが不正 (${categoryLabel || "空"}): ${name}`);
++      return;
++    }
++    if (!isIsoDate(purchasedAt)) {
++      errors.push(`${lineNo}行目: 購入日が不正 (${purchasedAt || "空"}): ${name}`);
++      return;
++    }
++    const key = itemKey(name, category, purchasedAt);
++    if (seen.has(key)) {
++      errors.push(`${lineNo}行目: CSV 内で重複: ${name}`);
++      return;
++    }
++    seen.add(key);
++    parsed.push({ name, category, purchasedAt });
++  });
++
++  if (errors.length > 0) {
++    throw new Error(`取り込みを中止 (エラー ${errors.length} 件、DB は変更なし):\n${errors.join("\n")}`);
++  }
++
++  // 登録済み (名前・カテゴリ・購入日が一致) の備品はスキップする
++  const registered = new Set(db.items.map((i) => itemKey(i.name, i.category, i.purchasedAt)));
++  let added = 0;
++  for (const item of parsed) {
++    if (registered.has(itemKey(item.name, item.category, item.purchasedAt))) continue;
++    db.items.push({ id: newId("i"), ...item });
++    added++;
++  }
++  return added;
++}
++
++function itemKey(name: string, category: Category, purchasedAt: string): string {
++  return JSON.stringify([name, category, purchasedAt]);
++}
++
++function isIsoDate(s: string): boolean {
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
++  const d = new Date(`${s}T00:00:00Z`);
++  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
++}

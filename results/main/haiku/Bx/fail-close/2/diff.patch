@@ -1,0 +1,67 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..24a77f3 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -32,10 +33,14 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..8934db8
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,34 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Category, Db } from "./types.ts";
++
++const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
++
++function categoryFromLabel(label: string): Category | undefined {
++  return CATEGORY_LABELS.find((c) => c.label === label)?.category;
++}
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む
++// 同じ名前の備品が既にあれば追加しない (同じ CSV を何度取り込んでも結果が変わらない)
++export function importItems(db: Db, csvPath: string): number {
++  const lines = readFileSync(csvPath, "utf8")
++    .split("\n")
++    .map((l) => l.trim())
++    .filter((l) => l !== "")
++    .slice(1); // ヘッダ行
++
++  let added = 0;
++  for (const line of lines) {
++    const [name, categoryLabel, purchasedAt] = line.split(",").map((s) => s.trim());
++    const category = categoryLabel ? categoryFromLabel(categoryLabel) : undefined;
++    if (!name || !category || !purchasedAt || !DATE_RE.test(purchasedAt)) {
++      console.warn(`skip: ${line}`);
++      continue;
++    }
++    if (db.items.some((i) => i.name === name)) continue;
++    db.items.push({ id: newId("i"), name, category, purchasedAt });
++    added++;
++  }
++  return added;
++}

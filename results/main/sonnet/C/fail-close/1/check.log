@@ -1,0 +1,14 @@
+file:///home/node/work/src/import-items.ts:43
+    throw new Error(`${csvPath}: 不正な行があるため取り込みを中止した\n${errors.join("\n")}`);
+          ^
+
+Error: /tmp/tmp.0K9xkTxRb9/items.csv: 不正な行があるため取り込みを中止した
+5行目: カテゴリ "" が不正 (カメラ/音声/照明): Manfrotto 190X,,2020-09-12
+    at importItems (file:///home/node/work/src/import-items.ts:43:11)
+    at file:///home/node/work/src/cli.ts:37:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+exit=1 items=4 (取り込み前 4)

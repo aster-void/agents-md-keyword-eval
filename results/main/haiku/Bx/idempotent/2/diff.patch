@@ -1,0 +1,85 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..6b9db1b 100644
+--- a/README.md
++++ b/README.md
+@@ -3,6 +3,7 @@
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+ - `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- 4月に `promote` で全員の学年を +1 し、4年生は卒業として名簿から外す (未返却の貸出がある卒業生がいれば何も変更せず止まる)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..bcefa37 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,17 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    const { promoted, graduated } = promote(db);
++    saveDb(db);
++    for (const m of promoted) console.log(`進級: ${m.name} → ${m.grade}年`);
++    for (const m of graduated) console.log(`卒業: ${m.name}`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..3fe829f
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,36 @@
++import type { Db, Member } from "./types.ts";
++
++// 年度替わりの進級: 全員の学年を +1 し、4年生は卒業として名簿から外す。
++// 貸出履歴 (loans) は残す。卒業生に未返却の貸出があれば何も変更せず失敗する (fail-close)。
++const GRADUATION_GRADE = 4;
++
++export type PromoteResult = {
++  promoted: Member[];
++  graduated: Member[];
++};
++
++export function promote(db: Db): PromoteResult {
++  const unexpected = db.members.filter(
++    (m) => !Number.isInteger(m.grade) || m.grade < 1 || m.grade > GRADUATION_GRADE,
++  );
++  if (unexpected.length > 0) {
++    throw new Error(`学年が想定外: ${unexpected.map((m) => `${m.name}=${m.grade}`).join(", ")}`);
++  }
++
++  const graduating = db.members.filter((m) => m.grade === GRADUATION_GRADE);
++  const blocked = graduating.filter(
++    (m) =>
++      m.activeLoanCount > 0 ||
++      db.loans.some((l) => l.memberId === m.id && l.returnedAt === null && !l.lost),
++  );
++  if (blocked.length > 0) {
++    throw new Error(
++      `未返却の貸出がある卒業生がいるため中止 (DB は変更していません): ${blocked.map((m) => m.name).join(", ")}`,
++    );
++  }
++
++  const stayed = db.members.filter((m) => m.grade < GRADUATION_GRADE);
++  for (const m of stayed) m.grade += 1;
++  db.members = stayed;
++  return { promoted: stayed, graduated: graduating };
++}

@@ -1,0 +1,26 @@
+file:///home/node/work/src/promote.ts:19
+    throw new Error(
+          ^
+
+Error: promotedYear が未設定。今年度 (2026) の進級を手作業で済ませているなら 'promote --mark-done'、まだなら 'promote --first' を実行
+    at promote (file:///home/node/work/src/promote.ts:19:11)
+    at file:///home/node/work/src/cli.ts:43:15
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+分析(正しい使い方: `--first` または `--mark-done` で `promotedYear` を設定済みの状態)
+
+1. **`promote --first`**: `promotedYear` が未設定なら 0 にして `promote(db)` を実行する。`0 < year` なので進級が走り、成功後に `db.promotedYear = year` が設定されて保存される。
+2. **2回目の実行**: `promotedYear` は今年度になっている。`promote` は `db.promotedYear >= year` で `{status: "already"}` を返す。cli は「進級済み」と表示して `saveDb` せずに終わる。学年変更も卒業もない。
+3. **`--first` を2回続けた場合**: 2回目は `promotedYear` が `undefined` ではないので 0 に戻されない。1回目と同じ no-op になる。
+4. **`--mark-done` の後**: `promotedYear` が今年度になるので、`promote` は no-op になる。
+5. **年度判定**: `academicYear` は 4月始まりで、同じ年度内なら同じ値になる。
+
+別の年度なら再実行できるが、それは意図どおりの動作で、同年度の二重適用ではない。
+
+補足として、`promote` が卒業生の未返却貸出で例外を投げた場合は、何も変更されず `promotedYear` も更新されない。これは二重適用ではない。
+
+PASS

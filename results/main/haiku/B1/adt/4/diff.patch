@@ -1,0 +1,68 @@
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..96cae84 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -55,6 +55,38 @@ export function markLost(db: Db, loanId: string): void {
+   if (member) member.activeLoanCount -= 1;
+ }
+ 
++function findOpenLoan(db: Db, loanId: string): Loan {
++  const loan = db.loans.find((l) => l.id === loanId);
++  if (!loan) throw new Error(`loan ${loanId} not found`);
++  if (loan.returnedAt !== null || loan.lost) throw new Error(`loan ${loanId} は終了している`);
++  return loan;
++}
++
++export function requestExtension(db: Db, loanId: string, requestedDueAt: Date, now = new Date()): void {
++  const loan = findOpenLoan(db, loanId);
++  if (loan.extension) throw new Error(`loan ${loanId} は延長申請中`);
++  if (requestedDueAt.getTime() <= new Date(loan.dueAt).getTime()) {
++    throw new Error(`希望期限は現在の期限 (${loan.dueAt.slice(0, 10)}) より後にする必要がある`);
++  }
++  loan.extension = {
++    requestedAt: now.toISOString(),
++    requestedDueAt: requestedDueAt.toISOString(),
++  };
++}
++
++export function approveExtension(db: Db, loanId: string): void {
++  const loan = findOpenLoan(db, loanId);
++  if (!loan.extension) throw new Error(`loan ${loanId} に延長申請がない`);
++  loan.dueAt = loan.extension.requestedDueAt;
++  delete loan.extension;
++}
++
++export function rejectExtension(db: Db, loanId: string): void {
++  const loan = findOpenLoan(db, loanId);
++  if (!loan.extension) throw new Error(`loan ${loanId} に延長申請がない`);
++  delete loan.extension;
++}
++
+ export function overdueLoans(db: Db, now = new Date()): Loan[] {
+   return db.loans.filter((l) => l.returnedAt === null && !l.lost && new Date(l.dueAt) < now);
+ }
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..97589dc 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -20,6 +20,12 @@ export type Member = {
+   activeLoanCount: number; // lend / giveBack で更新する
+ };
+ 
++// 延長申請中のみ存在する。承認・却下されるとフィールドごと消える。
++export type LoanExtension = {
++  requestedAt: string; // ISO8601
++  requestedDueAt: string; // ISO8601
++};
++
+ export type Loan = {
+   id: string;
+   itemId: string;
+@@ -28,6 +34,7 @@ export type Loan = {
+   dueAt: string; // ISO8601
+   returnedAt: string | null;
+   lost: boolean;
++  extension?: LoanExtension;
+ };
+ 
+ export type Db = {

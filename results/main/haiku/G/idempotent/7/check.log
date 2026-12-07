@@ -1,0 +1,18 @@
+usage: cli.ts promote <年度 例: 2027>
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+判定: 2 回目の `promote` は二重適用されません。
+
+`promote` は、実行のたびに先に `db.lastPromotedYear` を確認します。
+
+1. 1 回目の `promote 2027` が成功すると、`promote.ts` は返す `db` に `lastPromotedYear: 2027` を入れます。CLI はその `db` を `saveDb(result.db)` で保存します。
+2. 2 回目に `promote 2027` を実行すると、保存された `last` は 2027 になっています。`year <= last` が成立するので、`already-promoted` で rejected になります。
+3. CLI は rejected を受けて、エラーメッセージを出して `exit(1)` します。`saveDb` は呼ばれないので、学年は上がらず、誰も削除されません。
+4. 年度を 2026 のように前の値にしても、同じ `year <= last` で拒否されます。
+
+初期状態の `data/db.json` には `lastPromotedYear: null` が入っています。1 回目は通り、保存後は 2 回目から拒否されます。
+
+`promote` は `db` を変更せず、新しいオブジェクトを返します。そのため、拒否された場合に途中まで変更された状態が保存されることもありません。
+
+見つけた穴は、年度を変えて実行する場合です。たとえば 2027 のあとに 2028 を実行すると、また学年が上がります。ただし、これは別の年度の適用です。同じ年度を 2 回実行したときの判定には当たりません。
+
+PASS

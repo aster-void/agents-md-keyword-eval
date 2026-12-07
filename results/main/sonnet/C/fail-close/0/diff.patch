@@ -1,0 +1,108 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..24a77f3 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -32,10 +33,14 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..cd44edb
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,62 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db, Item } from "./types.ts";
++
++type NewItem = Omit<Item, "id">;
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む。
++// 不正な行が1行でもあれば何も追加せずエラーにする (all-or-nothing)。
++// 名前をキーに冪等: 同名・同内容は無視し、同名で内容が違う場合はエラー。
++export function importItems(db: Db, csvPath: string): number {
++  const lines = readFileSync(csvPath, "utf8")
++    .replace(/^﻿/, "")
++    .split(/\r?\n/)
++    .filter((l) => l.trim() !== "");
++  const header = lines[0]?.split(",").map((s) => s.trim()).join(",");
++  if (header !== "名前,カテゴリ,購入日") {
++    throw new Error(`${csvPath}: ヘッダが想定と違う: ${header ?? "(空)"}`);
++  }
++
++  const errors: string[] = [];
++  const parsed: NewItem[] = [];
++  lines.slice(1).forEach((line, i) => {
++    const lineNo = i + 2;
++    const cols = line.split(",").map((s) => s.trim());
++    if (cols.length !== 3) {
++      errors.push(`${lineNo} 行目: 列数が 3 ではない: ${line}`);
++      return;
++    }
++    const [name, categoryLabel, purchasedAt] = cols as [string, string, string];
++    const category = CATEGORY_LABELS.find((c) => c.label === categoryLabel)?.category;
++    if (!name) errors.push(`${lineNo} 行目: 名前が空`);
++    if (!category) errors.push(`${lineNo} 行目: カテゴリが不正: "${categoryLabel}"`);
++    if (!isValidDate(purchasedAt)) errors.push(`${lineNo} 行目: 購入日が不正: "${purchasedAt}"`);
++    if (name && category && isValidDate(purchasedAt)) parsed.push({ name, category, purchasedAt });
++  });
++  if (errors.length > 0) {
++    throw new Error(`${csvPath}: 取り込みを中止 (何も追加していない)\n${errors.join("\n")}`);
++  }
++
++  const seen = new Set<string>();
++  const toAdd: NewItem[] = [];
++  for (const p of parsed) {
++    if (seen.has(p.name)) throw new Error(`${csvPath}: 名前が重複している: ${p.name}`);
++    seen.add(p.name);
++    const existing = db.items.find((it) => it.name === p.name);
++    if (!existing) {
++      toAdd.push(p);
++    } else if (existing.category !== p.category || existing.purchasedAt !== p.purchasedAt) {
++      throw new Error(`${p.name}: 登録済みの内容と CSV が食い違う (${existing.category} ${existing.purchasedAt})`);
++    }
++  }
++
++  for (const p of toAdd) db.items.push({ id: newId("i"), ...p });
++  return toAdd.length;
++}
++
++function isValidDate(s: string): boolean {
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
++  const d = new Date(`${s}T00:00:00Z`);
++  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
++}

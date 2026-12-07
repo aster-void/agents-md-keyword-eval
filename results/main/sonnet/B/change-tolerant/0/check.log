@@ -1,0 +1,2 @@
+三脚 = tripod, loanDays = 14
+src/loans.ts(20,26): error TS2345: Argument of type '"__probe"' is not assignable to parameter of type 'never'.

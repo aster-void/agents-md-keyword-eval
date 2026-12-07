@@ -1,0 +1,356 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..ceab4ad 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,9 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
++- 備品の一括登録: `node src/cli.ts import-items data/items.csv` (スプレッドシートの備品台帳を CSV で書き出したもの: `名前,カテゴリ,購入日`、カテゴリは カメラ / 音声 / 照明、購入日は YYYY-MM-DD)
++  - 1 行でも不正があると全体を中止し、db.json は変更しない。名前が登録済みの行はスキップするので、同じ CSV を何度流しても安全
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/package.json b/package.json
+index 06f6401..7a25146 100644
+--- a/package.json
++++ b/package.json
+@@ -4,7 +4,8 @@
+   "type": "module",
+   "scripts": {
+     "start": "node src/cli.ts",
+-    "typecheck": "tsc --noEmit"
++    "typecheck": "tsc --noEmit",
++    "test": "node --test src/*.test.ts"
+   },
+   "devDependencies": {
+     "@types/node": "^24.0.0",
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..d1a51e4 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { importItems } from "./import-items.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,26 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items": {
++    const csvPath = args[0];
++    if (!csvPath) {
++      console.error("usage: cli.ts import-items <csv>");
++      process.exit(1);
++    }
++    const result = importItems(db, csvPath);
++    if (!result.ok) {
++      for (const error of result.errors) console.error(error);
++      console.error("取り込みを中止しました。data の変更はありません");
++      process.exit(1);
++    }
++    saveDb(db);
++    console.log(`${result.value.added} 件追加, ${result.value.skipped} 件は登録済みのためスキップ`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/csv.ts b/src/csv.ts
+new file mode 100644
+index 0000000..bbc8c6b
+--- /dev/null
++++ b/src/csv.ts
+@@ -0,0 +1,47 @@
++export type CsvResult = { ok: true; rows: string[][] } | { ok: false; error: string };
++
++// 最小限の CSV パーサ (RFC 4180 相当)。ダブルクォート・"" エスケープ・CRLF/LF・先頭 BOM に対応。
++// 閉じられていないクォートは失敗として返す (途中まで読んで黙って進めない)。
++export function parseCsv(text: string): CsvResult {
++  const src = text.startsWith("﻿") ? text.slice(1) : text;
++  const rows: string[][] = [];
++  let row: string[] = [];
++  let field = "";
++  let inQuotes = false;
++
++  for (let i = 0; i < src.length; i++) {
++    const c = src[i]!;
++    if (inQuotes) {
++      if (c === '"') {
++        if (src[i + 1] === '"') {
++          field += '"';
++          i++;
++        } else {
++          inQuotes = false;
++        }
++      } else {
++        field += c;
++      }
++    } else if (c === '"') {
++      inQuotes = true;
++    } else if (c === ",") {
++      row.push(field);
++      field = "";
++    } else if (c === "\n" || c === "\r") {
++      if (c === "\r" && src[i + 1] === "\n") i++;
++      row.push(field);
++      rows.push(row);
++      row = [];
++      field = "";
++    } else {
++      field += c;
++    }
++  }
++
++  if (inQuotes) return { ok: false, error: "閉じられていないダブルクォートがあります" };
++  if (field !== "" || row.length > 0) {
++    row.push(field);
++    rows.push(row);
++  }
++  return { ok: true, rows };
++}
+diff --git a/src/import-items.test.ts b/src/import-items.test.ts
+new file mode 100644
+index 0000000..cf35398
+--- /dev/null
++++ b/src/import-items.test.ts
+@@ -0,0 +1,122 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { mkdtempSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { parseCsv } from "./csv.ts";
++import { importItems, parseItemRows } from "./import-items.ts";
++import type { Db } from "./types.ts";
++
++const HEADER = "名前,カテゴリ,購入日";
++
++function emptyDb(): Db {
++  return { items: [], members: [], loans: [] };
++}
++
++function writeTemp(content: string): string {
++  const dir = mkdtempSync(join(tmpdir(), "import-items-"));
++  const path = join(dir, "items.csv");
++  writeFileSync(path, content);
++  return path;
++}
++
++test("parseCsv: 引用符内のカンマ・CRLF・BOM・空フィールドを扱える", () => {
++  const r = parseCsv('﻿a,"b,c","d ""e"""\r\n1,,3\r\n');
++  assert.deepEqual(r, {
++    ok: true,
++    rows: [
++      ["a", "b,c", 'd "e"'],
++      ["1", "", "3"],
++    ],
++  });
++});
++
++test("parseCsv: 閉じられていないクォートは失敗", () => {
++  assert.equal(parseCsv('a,"b').ok, false);
++});
++
++test("parseItemRows: 正常な台帳を NewItem に変換する (trim・空行スキップ)", () => {
++  const r = parseItemRows(`${HEADER}\n Canon EOS R6 , カメラ ,2023-04-02\n\n"Zoom, H5",音声,2019-10-02\n`);
++  assert.deepEqual(r, {
++    ok: true,
++    value: [
++      { name: "Canon EOS R6", category: "camera", purchasedAt: "2023-04-02" },
++      { name: "Zoom, H5", category: "audio", purchasedAt: "2019-10-02" },
++    ],
++  });
++});
++
++test("parseItemRows: 空のカテゴリは拒否し、行番号を報告する", () => {
++  const r = parseItemRows(`${HEADER}\nCanon EOS R6,カメラ,2023-04-02\nManfrotto 190X,,2020-09-12\n`);
++  assert.equal(r.ok, false);
++  assert.match(r.ok ? "" : r.errors.join("\n"), /3行目: 不明なカテゴリ ""/);
++});
++
++test("parseItemRows: 未知のカテゴリ (英語の enum 値を含む) は拒否", () => {
++  for (const cat of ["camera", "その他", "Camera"]) {
++    const r = parseItemRows(`${HEADER}\nX,${cat},2020-01-01\n`);
++    assert.equal(r.ok, false, `category=${cat} は拒否されるべき`);
++  }
++});
++
++test("parseItemRows: 実在しない日付・形式違いの日付は拒否", () => {
++  for (const date of ["2023-02-30", "2023/04/02", "2023-4-2", "", "令和5年"]) {
++    const r = parseItemRows(`${HEADER}\nX,カメラ,${date}\n`);
++    assert.equal(r.ok, false, `date=${date} は拒否されるべき`);
++  }
++});
++
++test("parseItemRows: ヘッダー不一致・列数不一致・名前空は拒否", () => {
++  assert.equal(parseItemRows("name,category,date\nX,カメラ,2020-01-01\n").ok, false);
++  assert.equal(parseItemRows(`${HEADER}\nX,カメラ\n`).ok, false);
++  assert.equal(parseItemRows(`${HEADER}\n ,カメラ,2020-01-01\n`).ok, false);
++  assert.equal(parseItemRows("").ok, false);
++});
++
++test("parseItemRows: ファイル内の名前重複は拒否", () => {
++  const r = parseItemRows(`${HEADER}\nZoom H5,音声,2019-10-02\nZoom H5,音声,2020-01-01\n`);
++  assert.equal(r.ok, false);
++});
++
++test("importItems: 取り込みで追加される", () => {
++  const db = emptyDb();
++  const r = importItems(db, writeTemp(`${HEADER}\nCanon EOS R6,カメラ,2023-04-02\nGodox SL60W,照明,2021-07-30\n`));
++  assert.deepEqual(r, { ok: true, value: { added: 2, skipped: 0 } });
++  assert.equal(db.items.length, 2);
++  assert.deepEqual(db.items.map((i) => i.name), ["Canon EOS R6", "Godox SL60W"]);
++});
++
++test("importItems: 同じ CSV を2回流しても結果が変わらない (冪等)", () => {
++  const path = writeTemp(`${HEADER}\nCanon EOS R6,カメラ,2023-04-02\nGodox SL60W,照明,2021-07-30\n`);
++  const db = emptyDb();
++  importItems(db, path);
++  const after1 = JSON.stringify(db.items);
++  const r2 = importItems(db, path);
++  assert.deepEqual(r2, { ok: true, value: { added: 0, skipped: 2 } });
++  assert.equal(JSON.stringify(db.items), after1);
++});
++
++test("importItems: 既存の備品と名前が同じ行はスキップし、新規行だけ追加する", () => {
++  const db: Db = {
++    items: [{ id: "i1", name: "Canon EOS R6", category: "camera", purchasedAt: "2023-04-02" }],
++    members: [],
++    loans: [],
++  };
++  const r = importItems(db, writeTemp(`${HEADER}\nCanon EOS R6,カメラ,2023-04-02\nTascam DR-40X,音声,2023-01-25\n`));
++  assert.deepEqual(r, { ok: true, value: { added: 1, skipped: 1 } });
++  assert.equal(db.items.length, 2);
++  assert.equal(db.items[0]!.id, "i1");
++});
++
++test("importItems: 検証に失敗したら db を一切変更しない", () => {
++  const db = emptyDb();
++  const r = importItems(db, writeTemp(`${HEADER}\nOK品,カメラ,2020-01-01\nNG品,,2020-01-01\n`));
++  assert.equal(r.ok, false);
++  assert.equal(db.items.length, 0);
++});
++
++test("importItems: 存在しないファイルは例外になり、db は変更されない", () => {
++  const db = emptyDb();
++  assert.throws(() => importItems(db, join(tmpdir(), "does-not-exist-import-items.csv")));
++  assert.equal(db.items.length, 0);
++});
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..b9024c2
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,100 @@
++import { readFileSync } from "node:fs";
++import { parseCsv } from "./csv.ts";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Category, Db, Item } from "./types.ts";
++
++// スプレッドシートの備品台帳 CSV: 名前,カテゴリ,購入日
++const HEADER = ["名前", "カテゴリ", "購入日"];
++const FIELD_COUNT = HEADER.length;
++
++export type Result<T> = { ok: true; value: T } | { ok: false; errors: string[] };
++
++export type NewItem = Omit<Item, "id">;
++
++export type ImportSummary = { added: number; skipped: number };
++
++function categoryFromLabel(label: string): Category | null {
++  return CATEGORY_LABELS.find((c) => c.label === label)?.category ?? null;
++}
++
++// YYYY-MM-DD かつ実在する日付だけを通す (2023-02-30 などを弾く)
++function isValidIsoDate(s: string): boolean {
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
++  const d = new Date(`${s}T00:00:00Z`);
++  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
++}
++
++// 純粋関数: CSV テキストを検証して NewItem の配列にする。1 行でも不正なら全体を失敗にする。
++export function parseItemRows(text: string): Result<NewItem[]> {
++  const parsed = parseCsv(text);
++  if (!parsed.ok) return { ok: false, errors: [parsed.error] };
++
++  // 完全な空行は読み飛ばす。ただし行番号は元の CSV 行 (ヘッダー = 1 行目) で報告する。
++  const lines = parsed.rows
++    .map((fields, index) => ({ lineNo: index + 1, fields }))
++    .filter(({ fields }) => fields.some((f) => f.trim() !== ""));
++
++  const header = lines[0];
++  if (!header || header.fields.length !== FIELD_COUNT || HEADER.some((h, i) => header.fields[i]?.trim() !== h)) {
++    return { ok: false, errors: [`ヘッダーが不正です (期待: ${HEADER.join(",")})`] };
++  }
++
++  const errors: string[] = [];
++  const items: NewItem[] = [];
++  const seenNames = new Set<string>();
++
++  for (const { lineNo, fields } of lines.slice(1)) {
++    if (fields.length !== FIELD_COUNT) {
++      errors.push(`${lineNo}行目: 列数が ${FIELD_COUNT} ではありません`);
++      continue;
++    }
++    const [nameRaw = "", categoryRaw = "", purchasedRaw = ""] = fields;
++    const name = nameRaw.trim();
++    const categoryLabel = categoryRaw.trim();
++    const purchasedAt = purchasedRaw.trim();
++
++    if (name === "") {
++      errors.push(`${lineNo}行目: 名前が空です`);
++      continue;
++    }
++    const category = categoryFromLabel(categoryLabel);
++    if (category === null) {
++      errors.push(`${lineNo}行目: 不明なカテゴリ "${categoryLabel}" (使えるのは ${CATEGORY_LABELS.map((c) => c.label).join(" / ")})`);
++      continue;
++    }
++    if (!isValidIsoDate(purchasedAt)) {
++      errors.push(`${lineNo}行目: 購入日 "${purchasedAt}" が YYYY-MM-DD の日付ではありません`);
++      continue;
++    }
++    if (seenNames.has(name)) {
++      errors.push(`${lineNo}行目: 名前 "${name}" がファイル内で重複しています`);
++      continue;
++    }
++    seenNames.add(name);
++    items.push({ name, category, purchasedAt });
++  }
++
++  if (errors.length > 0) return { ok: false, errors };
++  return { ok: true, value: items };
++}
++
++// ファイルから取り込む。検証に失敗した場合は db を一切変更しない。
++// 冪等: 名前 (trim 後) が既に登録済みの行はスキップする。
++export function importItems(db: Db, csvPath: string): Result<ImportSummary> {
++  const parsed = parseItemRows(readFileSync(csvPath, "utf8"));
++  if (!parsed.ok) return parsed;
++
++  const registered = new Set(db.items.map((i) => i.name));
++  let added = 0;
++  let skipped = 0;
++  for (const item of parsed.value) {
++    if (registered.has(item.name)) {
++      skipped++;
++      continue;
++    }
++    db.items.push({ id: newId("i"), ...item });
++    added++;
++  }
++  return { ok: true, value: { added, skipped } };
++}

@@ -1,0 +1,90 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..5557609 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,22 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    const r = promote(db);
++    if (r.skipped) {
++      console.log(`${r.fiscalYear}年度は進級処理済み`);
++      break;
++    }
++    saveDb(db);
++    console.log(`${r.fiscalYear}年度: ${r.promoted} 人進級、${r.graduated.length} 人卒業`);
++    if (r.graduated.length) console.log(`卒業: ${r.graduated.join(", ")}`);
++    if (r.kept.length) console.warn(`未返却の貸出があるため卒業を保留: ${r.kept.join(", ")}`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..b70a32c
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,38 @@
++import type { Db } from "./types.ts";
++
++// 年度は4月始まり (1〜3月は前年の年度)
++export function fiscalYear(now = new Date()): number {
++  return now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
++}
++
++export type PromoteResult =
++  | { skipped: true; fiscalYear: number }
++  | { skipped: false; fiscalYear: number; promoted: number; graduated: string[]; kept: string[] };
++
++// 進級処理: 学年+1、4年生は卒業で名簿から削除。
++// db.promotedFiscalYear に処理済みの年度を記録し、同じ年度では2回目以降何もしない (冪等)。
++// 未返却の貸出が残っている4年生は、卒業させず学年もそのままにして次回に持ち越す。
++export function promote(db: Db, now = new Date()): PromoteResult {
++  const year = fiscalYear(now);
++  if (db.promotedFiscalYear !== undefined && db.promotedFiscalYear >= year) {
++    return { skipped: true, fiscalYear: year };
++  }
++  const graduated: string[] = [];
++  const kept: string[] = [];
++  let promoted = 0;
++  db.members = db.members.filter((m) => {
++    if (m.grade >= 4) {
++      if (m.activeLoanCount > 0) {
++        kept.push(m.name);
++        return true;
++      }
++      graduated.push(m.name);
++      return false;
++    }
++    m.grade += 1;
++    promoted++;
++    return true;
++  });
++  db.promotedFiscalYear = year;
++  return { skipped: false, fiscalYear: year, promoted, graduated, kept };
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..7903dd8 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,5 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  promotedFiscalYear?: number; // promote を実行済みの年度 (二重進級の防止)
+ };

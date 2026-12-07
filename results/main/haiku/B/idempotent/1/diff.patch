@@ -1,0 +1,136 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..71211d1 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
++- 毎年4月に `node src/cli.ts promote --dry-run` で確認してから `node src/cli.ts promote` を実行する。全部員の学年を +1 し、4年生は名簿から削除する。未返却の機材がある4年生がいると中止する。年度 (省略時は今年) ごとに1回だけ実行され、2回目は何もしない
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..653882c 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,8 +1,43 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { applyPromotion, LAST_GRADE, planPromotion } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
++import type { Db } from "./types.ts";
++
++function promote(db: Db, rawArgs: string[]): void {
++  const dryRun = rawArgs.includes("--dry-run");
++  const yearArg = rawArgs.find((a) => !a.startsWith("--"));
++  const year = yearArg === undefined ? new Date().getFullYear() : Number(yearArg);
++  if (!Number.isInteger(year)) {
++    console.error(`年度が不正: ${yearArg}`);
++    process.exit(1);
++  }
++
++  const plan = planPromotion(db, year);
++  switch (plan.kind) {
++    case "already-done":
++      console.log(`${plan.year} 年度は昇格済み (何もしない)`);
++      return;
++    case "blocked":
++      console.error("中止 (DB は変更していません):");
++      for (const r of plan.reasons) console.error(`- ${r}`);
++      process.exit(1);
++      return;
++    case "ready": {
++      for (const m of plan.promote) console.log(`昇格: ${m.name} ${m.grade}年 → ${m.grade + 1}年`);
++      for (const m of plan.graduate) console.log(`卒業 (名簿から削除): ${m.name} ${LAST_GRADE}年`);
++      if (dryRun) {
++        console.log("--dry-run のため変更なし");
++        return;
++      }
++      applyPromotion(db, plan);
++      saveDb(db);
++      console.log(`${plan.year} 年度の昇格を反映`);
++    }
++  }
++}
+ 
+ const [cmd, ...args] = process.argv.slice(2);
+ const db = loadDb();
+@@ -32,10 +67,13 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote":
++    promote(db, args);
++    break;
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [year] [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..3056dbb
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,43 @@
++import type { Db, Member } from "./types.ts";
++
++// 4年生は卒業扱い (名簿から削除)
++export const LAST_GRADE = 4;
++
++export type PromotionPlan =
++  | { kind: "already-done"; year: number }
++  | { kind: "blocked"; reasons: string[] }
++  | { kind: "ready"; year: number; promote: Member[]; graduate: Member[] };
++
++// 純粋関数: DB は変更しない。year は年度 (4月の年)
++export function planPromotion(db: Db, year: number): PromotionPlan {
++  if (db.lastPromotedYear === year) return { kind: "already-done", year };
++
++  const reasons: string[] = [];
++  for (const m of db.members) {
++    if (!Number.isInteger(m.grade) || m.grade < 1 || m.grade > LAST_GRADE) {
++      reasons.push(`${m.name}: 学年 ${m.grade} は想定外`);
++    }
++  }
++
++  const graduate = db.members.filter((m) => m.grade === LAST_GRADE);
++  for (const m of graduate) {
++    const outstanding = db.loans.some((l) => l.memberId === m.id && l.returnedAt === null && !l.lost);
++    if (m.activeLoanCount > 0 || outstanding) {
++      reasons.push(`${m.name}: 未返却の機材があるため卒業処理できない`);
++    }
++  }
++
++  if (reasons.length > 0) return { kind: "blocked", reasons };
++
++  const promote = db.members.filter((m) => m.grade < LAST_GRADE);
++  return { kind: "ready", year, promote, graduate };
++}
++
++// plan は planPromotion が返した ready のものだけを渡す
++export function applyPromotion(db: Db, plan: Extract<PromotionPlan, { kind: "ready" }>): void {
++  const graduateIds = new Set(plan.graduate.map((m) => m.id));
++  db.members = db.members
++    .filter((m) => !graduateIds.has(m.id))
++    .map((m) => ({ ...m, grade: m.grade + 1 }));
++  db.lastPromotedYear = plan.year;
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..f5d17d9 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,5 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  lastPromotedYear?: number; // promote の二重実行防止
+ };

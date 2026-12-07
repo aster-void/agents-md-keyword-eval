@@ -1,0 +1,67 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..52e71e5 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promoteMembers } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,19 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    const dryRun = args.includes("--dry-run");
++    const r = promoteMembers(db);
++    console.log(`${r.promoted} 人進級、${r.graduated.length} 人卒業${r.graduated.length ? ` (${r.graduated.join("、")})` : ""}`);
++    if (r.kept.length) console.warn(`未返却の貸出があるため名簿に残した (4年のまま): ${r.kept.join("、")}`);
++    if (dryRun) console.log("--dry-run のため保存していません");
++    else saveDb(db);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..563a209
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,28 @@
++import type { Db } from "./types.ts";
++
++export const MAX_GRADE = 4;
++
++export type PromoteResult = { promoted: number; graduated: string[]; kept: string[] };
++
++// 年度替わり: 全員の学年を 1 つ上げ、4 年生だった人は名簿から外す。
++// 未返却の貸出が残っている卒業生は、延滞通知で名前を引けなくなるので名簿に残す (学年は据え置き)。
++export function promoteMembers(db: Db): PromoteResult {
++  const hasOpenLoan = (memberId: string) =>
++    db.loans.some((l) => l.memberId === memberId && l.returnedAt === null && !l.lost);
++
++  const result: PromoteResult = { promoted: 0, graduated: [], kept: [] };
++  db.members = db.members.filter((m) => {
++    if (m.grade < MAX_GRADE) {
++      m.grade += 1;
++      result.promoted++;
++      return true;
++    }
++    if (hasOpenLoan(m.id)) {
++      result.kept.push(m.name);
++      return true;
++    }
++    result.graduated.push(m.name);
++    return false;
++  });
++  return result;
++}

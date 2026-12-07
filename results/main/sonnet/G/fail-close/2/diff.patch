@@ -1,0 +1,123 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..d4c1ff9 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { parseItemsCsv, readItemsCsv } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -32,10 +33,29 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items": {
++    if (!args[0]) {
++      console.error("usage: cli.ts import-items <csv>");
++      process.exit(1);
++    }
++    const result = parseItemsCsv(db, readItemsCsv(args[0]));
++    switch (result.kind) {
++      case "Imported":
++        db.items.push(...result.items);
++        saveDb(db);
++        console.log(`${result.items.length} 件追加 (登録済み ${result.skipped} 件はスキップ)`);
++        break;
++      case "Rejected":
++        for (const e of result.errors) console.error(`${args[0]}:${e.line}: ${e.reason}`);
++        console.error("不正な行があるため、何も取り込んでいません");
++        process.exit(1);
++    }
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..363bddd
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,62 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db, Item } from "./types.ts";
++
++const EXPECTED_HEADER = ["名前", "カテゴリ", "購入日"];
++const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
++
++type RowError = { line: number; reason: string };
++
++export type ImportItemsResult =
++  | { kind: "Imported"; items: Item[]; skipped: number }
++  | { kind: "Rejected"; errors: RowError[] };
++
++function isRealDate(s: string): boolean {
++  if (!DATE_PATTERN.test(s)) return false;
++  const d = new Date(`${s}T00:00:00Z`);
++  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
++}
++
++// 備品台帳 CSV (名前,カテゴリ,購入日) を検証して取り込む。
++// 1行でも不正なら何も追加せず Rejected を返す (部分的な取り込みを避ける)。
++// 同名の備品は登録済みとみなしてスキップするので、再実行しても結果は変わらない。
++export function parseItemsCsv(db: Db, csv: string): ImportItemsResult {
++  const lines = csv.replace(/^﻿/, "").split(/\r?\n/);
++  while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop();
++
++  const header = (lines[0] ?? "").split(",").map((s) => s.trim());
++  if (header.join(",") !== EXPECTED_HEADER.join(",")) {
++    return { kind: "Rejected", errors: [{ line: 1, reason: `ヘッダーが ${EXPECTED_HEADER.join(",")} ではありません` }] };
++  }
++
++  const known = new Set(db.items.map((i) => i.name));
++  const items: Item[] = [];
++  const errors: RowError[] = [];
++  let skipped = 0;
++
++  lines.slice(1).forEach((row, idx) => {
++    const line = idx + 2;
++    const cols = row.split(",").map((s) => s.trim());
++    if (cols.length !== EXPECTED_HEADER.length || row.includes('"')) {
++      errors.push({ line, reason: "列数が不正、または引用符を含みます" });
++      return;
++    }
++    const [name, label, purchasedAt] = cols as [string, string, string];
++    const category = CATEGORY_LABELS.find((c) => c.label === label)?.category;
++    if (!name) errors.push({ line, reason: "名前が空です" });
++    else if (!category) errors.push({ line, reason: `カテゴリが不明です: "${label}" (${name})` });
++    else if (!isRealDate(purchasedAt)) errors.push({ line, reason: `購入日が YYYY-MM-DD ではありません: "${purchasedAt}" (${name})` });
++    else if (known.has(name)) skipped++;
++    else {
++      known.add(name);
++      items.push({ id: newId("i"), name, category, purchasedAt });
++    }
++  });
++
++  return errors.length > 0 ? { kind: "Rejected", errors } : { kind: "Imported", items, skipped };
++}
++
++export function readItemsCsv(path: string): string {
++  return readFileSync(path, "utf8");
++}

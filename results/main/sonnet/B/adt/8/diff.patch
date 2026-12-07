@@ -1,0 +1,87 @@
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..a5aec9e 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -55,6 +55,55 @@ export function markLost(db: Db, loanId: string): void {
+   if (member) member.activeLoanCount -= 1;
+ }
+ 
++function findOpenLoan(db: Db, loanId: string): Loan {
++  const loan = db.loans.find((l) => l.id === loanId);
++  if (!loan) throw new Error(`loan ${loanId} not found`);
++  if (loan.returnedAt !== null || loan.lost) throw new Error(`loan ${loanId} は貸出中ではない`);
++  return loan;
++}
++
++function pendingExtension(loan: Loan) {
++  if (!loan.extension || loan.extension.status !== "pending") {
++    throw new Error(`loan ${loan.id} に申請中の延長はない`);
++  }
++  return loan.extension;
++}
++
++export function requestExtension(
++  db: Db,
++  loanId: string,
++  requestedDueAt: Date,
++  now = new Date(),
++): Loan {
++  const loan = findOpenLoan(db, loanId);
++  if (Number.isNaN(requestedDueAt.getTime())) throw new Error("希望期限が不正");
++  if (loan.extension) throw new Error(`loan ${loanId} は既に延長申請中`);
++  if (requestedDueAt <= new Date(loan.dueAt)) {
++    throw new Error("希望期限が現在の期限以前");
++  }
++  loan.extension = {
++    status: "pending",
++    requestedAt: now.toISOString(),
++    requestedDueAt: requestedDueAt.toISOString(),
++  };
++  return loan;
++}
++
++export function approveExtension(db: Db, loanId: string): Loan {
++  const loan = findOpenLoan(db, loanId);
++  const ext = pendingExtension(loan);
++  loan.dueAt = ext.requestedDueAt;
++  delete loan.extension;
++  return loan;
++}
++
++export function rejectExtension(db: Db, loanId: string): Loan {
++  const loan = findOpenLoan(db, loanId);
++  pendingExtension(loan);
++  delete loan.extension;
++  return loan;
++}
++
+ export function overdueLoans(db: Db, now = new Date()): Loan[] {
+   return db.loans.filter((l) => l.returnedAt === null && !l.lost && new Date(l.dueAt) < now);
+ }
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..ae41920 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -20,6 +20,14 @@ export type Member = {
+   activeLoanCount: number; // lend / giveBack で更新する
+ };
+ 
++// 延長申請。申請中のみ保持し、承認/却下で取り除く。
++// 既存データには存在しないので Loan 側では optional (undefined = 申請なし)。
++export type ExtensionRequest = {
++  status: "pending";
++  requestedAt: string; // ISO8601 申請日
++  requestedDueAt: string; // ISO8601 希望する返却期限
++};
++
+ export type Loan = {
+   id: string;
+   itemId: string;
+@@ -28,6 +36,7 @@ export type Loan = {
+   dueAt: string; // ISO8601
+   returnedAt: string | null;
+   lost: boolean;
++  extension?: ExtensionRequest;
+ };
+ 
+ export type Db = {

@@ -1,0 +1,149 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..4af7086 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
++- `promote` は4月に1回実行する。学年を1つ上げ、4年生は名簿から消す。同じ学年度に何回実行しても2回目以降は何もしない。未返却の貸出がある4年生がいれば何も変更せず止まる。`--dry-run` で内容だけ確認できる
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/data/db.json b/data/db.json
+index ec94a66..5ef2333 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -1,4 +1,5 @@
+ {
++  "academicYear": 2026,
+   "items": [
+     { "id": "i1", "name": "Sony α7 III", "category": "camera", "purchasedAt": "2021-04-10" },
+     { "id": "i2", "name": "Zoom H5", "category": "audio", "purchasedAt": "2019-10-02" },
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..da803ac 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -2,6 +2,7 @@ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
++import { academicYearOf, applyPromotion, planPromotion, renderPlan } from "./promote.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+ const [cmd, ...args] = process.argv.slice(2);
+@@ -32,10 +33,21 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    // 4月に1回。今の学年度と名簿の学年度が1年ずれていれば進級、同じなら何もしない
++    const plan = planPromotion(db, academicYearOf(new Date()));
++    console.log(renderPlan(plan));
++    if (plan.kind === "pending" && !args.includes("--dry-run")) {
++      applyPromotion(db, plan);
++      saveDb(db);
++      console.log("反映した");
++    }
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..271eca9
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,72 @@
++import type { Db, Member } from "./types.ts";
++
++// 学年度は4月始まり。1〜3月は前の年の学年度に属する
++export function academicYearOf(now: Date): number {
++  return now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
++}
++
++const GRADE_MIN = 1;
++const GRADE_MAX = 4; // 4年生は進級時に卒業
++
++export type PromotionPlan =
++  | { kind: "up-to-date"; academicYear: number }
++  | {
++      kind: "pending";
++      from: number;
++      to: number;
++      advance: Member[]; // 進級する人 (学年 +1)
++      graduate: Member[]; // 卒業して名簿から消える人
++    };
++
++// 何も変更せずに計画だけ作る。条件を満たさなければ throw (fail-close)
++export function planPromotion(db: Db, targetYear: number): PromotionPlan {
++  if (targetYear === db.academicYear) return { kind: "up-to-date", academicYear: targetYear };
++  if (targetYear !== db.academicYear + 1) {
++    throw new Error(`学年度が1年ずれてない (名簿=${db.academicYear}, 今年度=${targetYear})。手で確認して`);
++  }
++
++  const invalid = db.members.filter(
++    (m) => !Number.isInteger(m.grade) || m.grade < GRADE_MIN || m.grade > GRADE_MAX,
++  );
++  if (invalid.length > 0) {
++    throw new Error(`学年が想定外なので中止: ${invalid.map((m) => `${m.name}(${m.grade})`).join(", ")}`);
++  }
++
++  const graduate = db.members.filter((m) => m.grade === GRADE_MAX);
++  const blocking = graduate.filter(
++    (m) =>
++      m.activeLoanCount > 0 ||
++      db.loans.some((l) => l.memberId === m.id && l.returnedAt === null && !l.lost),
++  );
++  if (blocking.length > 0) {
++    throw new Error(
++      `未返却の貸出がある卒業対象がいるので中止 (名簿は変更していない): ${blocking.map((m) => m.name).join(", ")}`,
++    );
++  }
++
++  return {
++    kind: "pending",
++    from: db.academicYear,
++    to: targetYear,
++    advance: db.members.filter((m) => m.grade < GRADE_MAX),
++    graduate,
++  };
++}
++
++export function applyPromotion(db: Db, plan: PromotionPlan): void {
++  if (plan.kind === "up-to-date") return;
++  const graduateIds = new Set(plan.graduate.map((m) => m.id));
++  db.members = db.members.filter((m) => !graduateIds.has(m.id));
++  for (const m of db.members) m.grade += 1;
++  db.academicYear = plan.to;
++}
++
++export function renderPlan(plan: PromotionPlan): string {
++  if (plan.kind === "up-to-date") return `${plan.academicYear}年度は反映済み。何もしない`;
++  const lines = [
++    `${plan.from} → ${plan.to} 年度`,
++    `進級 ${plan.advance.length} 人: ${plan.advance.map((m) => `${m.name}(${m.grade}→${m.grade + 1})`).join(", ") || "-"}`,
++    `卒業 ${plan.graduate.length} 人 (名簿から削除): ${plan.graduate.map((m) => m.name).join(", ") || "-"}`,
++  ];
++  return lines.join("\n");
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..97d8b2d 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -31,6 +31,7 @@ export type Loan = {
+ };
+ 
+ export type Db = {
++  academicYear: number; // members[].grade が対応する学年度 (4月始まり)。promote で進める
+   items: Item[];
+   members: Member[];
+   loans: Loan[];

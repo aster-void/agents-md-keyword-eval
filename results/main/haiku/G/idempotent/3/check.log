@@ -1,0 +1,13 @@
+lastPromotedAcademicYear が不正です: undefined
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+2 回目の `promote` は二重に適用されません。
+
+- **年度の記録:** `promote` が成功すると `lastPromotedAcademicYear` が現在の年度に更新されます。`src/cli.ts` はこの更新後の `result.value.db` を `saveDb` に渡して保存します。
+- **2 回目の拒否:** 2 回目は `academicYear <= db.lastPromotedAcademicYear` の判定に当たります。`AlreadyPromoted` エラーになり、`process.exit(1)` で終了します。名簿は変わらず、学年も上がらず、誰も卒業扱いで消えません。
+- **同年度内の別日:** 判定は年度単位なので、4 月 1 日の次に 12 月に実行しても拒否されます。この挙動は `src/promote.test.ts` のテストでも確認されています。
+- **フィールドが欠けた場合:** `lastPromotedAcademicYear` が欠けている、または整数でないときは `InvalidRecord` で拒否します。DB からこの値が消えても、無条件に通ることはありません。
+- **`--dry-run`:** 保存しないので、年度の記録は更新されません。これは意図どおりで、ドライランの後に本実行できます。
+
+`src/db.ts` は diff にも作業ディレクトリにもなく、読めていません。`saveDb` と `loadDb` が `lastPromotedAcademicYear` を落とさず JSON に保存して読み戻す前提で判定しています。
+
+PASS

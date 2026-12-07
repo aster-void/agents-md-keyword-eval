@@ -1,0 +1,89 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..90cf442 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..41b0581 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,7 +1,8 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
+-import { remind } from "./remind.ts";
++import { promote } from "./promote.ts";
++import { remind }from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+ const [cmd, ...args] = process.argv.slice(2);
+@@ -32,10 +33,21 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    const dry = args.includes("--dry-run");
++    const r = promote(db);
++    console.log(`進級 ${r.promoted.length} 人 / 卒業 ${r.graduated.length} 人${r.graduated.length ? ` (${r.graduated.join(", ")})` : ""}`);
++    if (r.keptWithLoans.length) {
++      console.warn(`未返却の貸出があるため名簿に残した4年生: ${r.keptWithLoans.join(", ")} (返却後に手で削除してください)`);
++    }
++    if (dry) console.log("--dry-run のため保存していません");
++    else saveDb(db);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..6b80159
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,33 @@
++import type { Db } from "./types.ts";
++
++export const MAX_GRADE = 4;
++
++export type PromoteResult = {
++  promoted: string[];
++  graduated: string[];
++  // 4年生だが未返却の貸出が残っているため名簿に残した人
++  keptWithLoans: string[];
++};
++
++// 全員を1学年上げ、卒業 (4年生だった人) を名簿から消す。
++// 未返却の貸出が残っている卒業生は、延滞通知で名前が出せなくなるため名簿に残す。
++export function promote(db: Db): PromoteResult {
++  const result: PromoteResult = { promoted: [], graduated: [], keptWithLoans: [] };
++  const hasOpenLoan = (memberId: string) =>
++    db.loans.some((l) => l.memberId === memberId && l.returnedAt === null && !l.lost);
++
++  db.members = db.members.filter((m) => {
++    if (m.grade < MAX_GRADE) {
++      m.grade += 1;
++      result.promoted.push(m.name);
++      return true;
++    }
++    if (hasOpenLoan(m.id)) {
++      result.keptWithLoans.push(m.name);
++      return true;
++    }
++    result.graduated.push(m.name);
++    return false;
++  });
++  return result;
++}

@@ -1,0 +1,9 @@
+{
+  items: Item[];
+  members: Member[];
+  loans: Loan[];
+  extensions: ExtensionRequest[];
+}
+tagged union: | { status: "pending" }
+  | { status: "approved"; decidedAt: string }
+  | { status: "rejected"; decidedAt: string }

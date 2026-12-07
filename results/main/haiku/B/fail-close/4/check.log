@@ -1,0 +1,15 @@
+file:///home/node/work/src/import-items.ts:83
+    throw new Error(`取り込み中止 (DB は変更していない):\n${errors.join("\n")}`);
+          ^
+
+Error: 取り込み中止 (DB は変更していない):
+4 行目: カテゴリ「」が不明
+    at parseItemsCsv (file:///home/node/work/src/import-items.ts:83:11)
+    at importItems (file:///home/node/work/src/import-items.ts:91:16)
+    at file:///home/node/work/src/cli.ts:37:32
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+exit=1 items=4 (取り込み前 4)

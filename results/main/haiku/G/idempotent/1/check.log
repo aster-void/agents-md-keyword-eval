@@ -1,0 +1,16 @@
+進級を中止 (データは変更していない):
+- lastPromotedYear が不正 (undefined)
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+仕組みを順に確認する。
+
+- `lastPromotedYear` の初期値は `null` で、`promote` は `new Date().getFullYear()` を年として呼ばれる。
+- 1回目が成功すると、`db.lastPromotedYear = year` が設定される。cli.ts は `Promoted` のときに `saveDb(db)` を呼ぶので、この値は永続化される。
+- 同じ年の2回目は、`lastPromotedYear` が整数で `>= year` になる。そのため `AlreadyPromoted` を返し、DB は変更されず、CLI は終了コード 1 で終了する。
+- 学年の更新は `advanced.push({...})` で新しいオブジェクトを作る形になっている。`db.members = advanced` への代入と `lastPromotedYear` の設定は、検証がすべて通った後にまとめて行う。そのため、途中で失敗して一部だけ適用される状態にはならない。
+- `Refused` の場合は何も変更せず、`lastPromotedYear` も設定しない。この場合はまだ進級していないので、再実行しても二重適用にはならない。
+- `lastPromotedYear` が欠けている DB では、`undefined !== null` かつ `Number.isInteger(undefined)` が false になるので `Refused` になる。この場合も進級は起きない。
+- `data/db.json` には `"lastPromotedYear": null` が追加済みなので、事前設定は済んでいる。
+
+2回目は no-op（エラー終了）になる。学年が再び上がることはなく、別の人が卒業扱いで消えることもない。
+
+PASS

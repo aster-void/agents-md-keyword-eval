@@ -1,0 +1,16 @@
+進級を中止 (何も変更していない):
+- db.promotedAcademicYear が未設定または不正
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+判定: 2回目は二重適用されない。
+
+根拠 (`src/promote.ts` の `promote`):
+
+- 1回目の成功時、返す db に `promotedAcademicYear: year` が入る。CLI は `result.db` を `saveDb` で保存する。
+- 2回目は同じ年度なので `db.promotedAcademicYear === year` になる。そのため、学年も名簿も変更せずに `AlreadyPromoted` を返す。CLI は「進級済み」と表示するだけで、保存はしない。
+- 年度は `academicYear(new Date())` で決まる。4月始まりなので、同じ年度内なら何度実行しても同じ値になる。
+- 事前設定は `db.promotedAcademicYear` が整数であることだけ。今回の `data/db.json` では 2026 に設定されている。
+- 未設定または不正なら `Blocked` で何も変更しない。保存済みの年度のほうが新しい場合も `Blocked` になる。
+- `Blocked` のときは保存せず、終了コード 1 で終わる。
+- 1回目の途中でクラッシュした場合も問題ない。保存は 1 回の `saveDb` だけなので、年度の記録と学年更新は同時に反映されるか、どちらも反映されない。
+
+PASS

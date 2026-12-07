@@ -1,0 +1,15 @@
+file:///home/node/work/src/import-items.ts:93
+  if (errors.length > 0) throw new Error(`取り込みを中止しました (${errors.length} 件のエラー):\n${errors.join("\n")}`);
+                               ^
+
+Error: 取り込みを中止しました (1 件のエラー):
+5行目: カテゴリ "" が不明
+    at parseItemsCsv (file:///home/node/work/src/import-items.ts:93:32)
+    at importItems (file:///home/node/work/src/import-items.ts:101:16)
+    at file:///home/node/work/src/cli.ts:38:32
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+exit=1 items=4 (取り込み前 4)

@@ -1,0 +1,108 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..a56ffb3 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+@@ -17,3 +17,7 @@
+ ```sh
+ npm run typecheck
+ ```
++
++## 進級
++
++4 月になったら `node src/cli.ts promote`。全員の学年を 1 つ上げ、4 年生を名簿から削除する。年度ごとに 1 回だけ実行できる。
+diff --git a/data/db.json b/data/db.json
+index ec94a66..f72ea73 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -11,6 +11,7 @@
+     { "id": "m3", "name": "高橋", "grade": 1, "activeLoanCount": 0 },
+     { "id": "m4", "name": "田中", "grade": 4, "activeLoanCount": 0 }
+   ],
++  "lastPromotedFiscalYear": 2026,
+   "loans": [
+     { "id": "loan1", "itemId": "i1", "memberId": "m1", "lentAt": "2024-11-01T10:00:00.000Z", "dueAt": "2024-11-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+     { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..80e9e5f 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,16 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    const { promoted, graduated } = promote(db);
++    saveDb(db);
++    console.log(`${promoted} 人が進級、卒業: ${graduated.join(", ") || "なし"}`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..f1364dc
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,29 @@
++import type { Db } from "./types.ts";
++
++// 年度は 4 月始まり。2026-04 〜 2027-03 は 2026 年度
++export function fiscalYear(now: Date): number {
++  return now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
++}
++
++// 全員の学年を 1 つ上げ、4 年生だった人を名簿から削除する。
++// 年度ごとに 1 回だけ実行できる (lastPromotedFiscalYear で二重実行を防ぐ)。
++// 異常があれば何も変更せずエラーにする。
++export function promote(db: Db, now = new Date()): { promoted: number; graduated: string[] } {
++  const fy = fiscalYear(now);
++  if (db.lastPromotedFiscalYear >= fy) {
++    throw new Error(`${fy} 年度の進級は実施済み (lastPromotedFiscalYear=${db.lastPromotedFiscalYear})`);
++  }
++  for (const m of db.members) {
++    if (!Number.isInteger(m.grade) || m.grade < 1 || m.grade > 4) {
++      throw new Error(`${m.name} の学年が不正: ${m.grade}`);
++    }
++    if (m.grade === 4 && db.loans.some((l) => l.memberId === m.id && l.returnedAt === null && !l.lost)) {
++      throw new Error(`${m.name} (4年) は未返却の貸出があるため卒業処理できない`);
++    }
++  }
++  const graduated = db.members.filter((m) => m.grade === 4).map((m) => m.name);
++  db.members = db.members.filter((m) => m.grade !== 4);
++  for (const m of db.members) m.grade += 1;
++  db.lastPromotedFiscalYear = fy;
++  return { promoted: db.members.length, graduated };
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..857c0d9 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,5 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  lastPromotedFiscalYear: number; // promote 実施済みの年度 (4 月始まり)
+ };

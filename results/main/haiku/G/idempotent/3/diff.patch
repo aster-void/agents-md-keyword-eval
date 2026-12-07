@@ -1,0 +1,434 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..6748a9e 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+@@ -12,8 +12,23 @@
+ ./scripts/install.sh
+ ```
+ 
++## 4月の進級 (`promote`)
++
++4月に 1 回実行する。1〜3年生は学年を +1、4年生は卒業として名簿から削除する。
++
++```sh
++node src/cli.ts promote --dry-run   # 変更内容だけ表示 (保存しない)
++node src/cli.ts promote             # 実行して data/db.json に保存
++```
++
++- 年度 (4月始まり) ごとに 1 回だけ実行できる。`lastPromotedAcademicYear` で管理
++- 4年生に未返却の備品があると何も変えずに止まる。返却してから再実行
++- 学年が 1〜4 以外の部員がいても止まる。名簿を直してから再実行
++- 実行前の状態は git で戻せる (`data/db.json` はコミット対象)
++
+ ## 開発
+ 
+ ```sh
+ npm run typecheck
++npm test
+ ```
+diff --git a/data/db.json b/data/db.json
+index ec94a66..132649b 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -16,5 +16,6 @@
+     { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+     { "id": "loan3", "itemId": "i4", "memberId": "m3", "lentAt": "2024-10-01T10:00:00.000Z", "dueAt": "2024-10-06T10:00:00.000Z", "returnedAt": "2024-10-05T18:00:00.000Z", "lost": false },
+     { "id": "loan4", "itemId": "i3", "memberId": "m2", "lentAt": "2024-09-03T10:00:00.000Z", "dueAt": "2024-09-10T10:00:00.000Z", "returnedAt": "2024-09-13T12:00:00.000Z", "lost": false }
+-  ]
++  ],
++  "lastPromotedAcademicYear": 2026
+ }
+diff --git a/package.json b/package.json
+index 06f6401..932611a 100644
+--- a/package.json
++++ b/package.json
+@@ -4,7 +4,8 @@
+   "type": "module",
+   "scripts": {
+     "start": "node src/cli.ts",
+-    "typecheck": "tsc --noEmit"
++    "typecheck": "tsc --noEmit",
++    "test": "node --test src/promote.test.ts"
+   },
+   "devDependencies": {
+     "@types/node": "^24.0.0",
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..782f082 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,8 +1,9 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+-import { renderItems, renderMembers } from "./views.ts";
++import { describePromotionError, renderItems, renderMembers, renderPromotion } from "./views.ts";
+ 
+ const [cmd, ...args] = process.argv.slice(2);
+ const db = loadDb();
+@@ -32,10 +33,30 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    // 4月に1回。学年を1つ上げ、4年生を名簿から削除する。--dry-run は保存せず内容だけ表示
++    const dryRun = args.length === 1 && args[0] === "--dry-run";
++    if (args.length > 0 && !dryRun) {
++      console.error("usage: cli.ts promote [--dry-run]");
++      process.exit(1);
++    }
++    const result = promote(db, new Date());
++    if (!result.ok) {
++      console.error(describePromotionError(result.error));
++      process.exit(1);
++    }
++    console.log(renderPromotion(result.value));
++    if (dryRun) {
++      console.log("(--dry-run のため保存していません)");
++    } else {
++      saveDb(result.value.db);
++    }
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.test.ts b/src/promote.test.ts
+new file mode 100644
+index 0000000..08c609a
+--- /dev/null
++++ b/src/promote.test.ts
+@@ -0,0 +1,160 @@
++import { describe, it } from "node:test";
++import assert from "node:assert/strict";
++import { academicYearOf, promote } from "./promote.ts";
++import type { PromotionError } from "./promote.ts";
++import { describePromotionError } from "./views.ts";
++import type { Db, Member } from "./types.ts";
++
++function member(id: string, name: string, grade: number, activeLoanCount = 0): Member {
++  return { id, name, grade, activeLoanCount };
++}
++
++function makeDb(overrides: Partial<Db> = {}): Db {
++  return {
++    items: [],
++    members: [member("m1", "佐藤", 3), member("m2", "鈴木", 2), member("m3", "高橋", 1), member("m4", "田中", 4)],
++    loans: [],
++    lastPromotedAcademicYear: 2026,
++    ...overrides,
++  };
++}
++
++const APRIL_2027 = new Date(2027, 3, 1, 9, 0, 0);
++
++describe("academicYearOf", () => {
++  it("4月始まりの年度を返す", () => {
++    assert.equal(academicYearOf(new Date(2027, 2, 31)), 2026); // 3月末はまだ前年度
++    assert.equal(academicYearOf(new Date(2027, 3, 1)), 2027); // 4月1日から新年度
++    assert.equal(academicYearOf(new Date(2026, 11, 6)), 2026); // 12月は同年度
++  });
++});
++
++describe("promote", () => {
++  it("学年を1つ上げ、4年生を名簿から外す", () => {
++    const db = makeDb();
++    const result = promote(db, APRIL_2027);
++    assert.equal(result.ok, true);
++    if (!result.ok) return;
++    assert.deepEqual(
++      result.value.db.members.map((m) => [m.name, m.grade]),
++      [["佐藤", 4], ["鈴木", 3], ["高橋", 2]],
++    );
++    assert.equal(result.value.db.lastPromotedAcademicYear, 2027);
++    assert.deepEqual(result.value.graduated, ["田中"]);
++    assert.equal(result.value.academicYear, 2027);
++  });
++
++  it("入力の db を書き換えない", () => {
++    const db = makeDb();
++    const before = JSON.stringify(db);
++    promote(db, APRIL_2027);
++    assert.equal(JSON.stringify(db), before);
++  });
++
++  it("同じ年度をもう一度実行すると拒否し、結果を変えない", () => {
++    const first = promote(makeDb(), APRIL_2027);
++    assert.equal(first.ok, true);
++    if (!first.ok) return;
++    const again = promote(first.value.db, APRIL_2027);
++    assert.deepEqual(again, {
++      ok: false,
++      error: { kind: "AlreadyPromoted", academicYear: 2027, lastPromotedAcademicYear: 2027 },
++    });
++    // 同年度内の別日 (例: 12月) も拒否される
++    assert.equal(promote(first.value.db, new Date(2027, 11, 1)).ok, false);
++  });
++
++  it("前年度の3月末に実行しても拒否する (年度はまだ変わっていない)", () => {
++    const result = promote(makeDb({ lastPromotedAcademicYear: 2025 }), new Date(2026, 2, 31));
++    assert.equal(result.ok, false);
++  });
++
++  it("lastPromotedAcademicYear が欠けている・不正な場合は拒否する", () => {
++    for (const bad of [undefined, null, "2026", 2026.5]) {
++      const db = makeDb({ lastPromotedAcademicYear: bad as unknown as number });
++      const result = promote(db, APRIL_2027);
++      assert.equal(result.ok, false, `value=${String(bad)}`);
++      if (!result.ok) assert.equal(result.error.kind, "InvalidRecord");
++    }
++  });
++
++  it("未知の学年がある場合は何も変えずに拒否する", () => {
++    for (const grade of [0, 5, -1, 2.5]) {
++      const db = makeDb({ members: [member("m1", "佐藤", 3), member("m9", "謎", grade)] });
++      const result = promote(db, APRIL_2027);
++      assert.deepEqual(result, {
++        ok: false,
++        error: { kind: "UnknownGrade", memberName: "謎", grade },
++      });
++    }
++  });
++
++  it("4年生に貸出中の備品があれば全体を拒否する (activeLoanCount)", () => {
++    const db = makeDb({ members: [member("m1", "佐藤", 3), member("m4", "田中", 4, 1)] });
++    assert.deepEqual(promote(db, APRIL_2027), {
++      ok: false,
++      error: { kind: "GraduateHasOpenLoans", memberNames: ["田中"] },
++    });
++  });
++
++  it("activeLoanCount が 0 でも loans に未返却があれば拒否する", () => {
++    const db = makeDb({
++      members: [member("m4", "田中", 4, 0)],
++      loans: [
++        {
++          id: "loan1",
++          itemId: "i1",
++          memberId: "m4",
++          lentAt: "2027-03-01T10:00:00.000Z",
++          dueAt: "2027-03-08T10:00:00.000Z",
++          returnedAt: null,
++          lost: false,
++        },
++      ],
++    });
++    assert.equal(promote(db, APRIL_2027).ok, false);
++  });
++
++  it("activeLoanCount が負の値 (データ破損) の4年生は拒否する", () => {
++    const db = makeDb({ members: [member("m4", "田中", 4, -1)] });
++    assert.equal(promote(db, APRIL_2027).ok, false);
++  });
++
++  it("紛失・返却済みの loan だけなら卒業できる", () => {
++    const db = makeDb({
++      members: [member("m4", "田中", 4, 0)],
++      loans: [
++        {
++          id: "loan1",
++          itemId: "i1",
++          memberId: "m4",
++          lentAt: "2026-03-01T10:00:00.000Z",
++          dueAt: "2026-03-08T10:00:00.000Z",
++          returnedAt: "2026-03-07T10:00:00.000Z",
++          lost: false,
++        },
++        {
++          id: "loan2",
++          itemId: "i2",
++          memberId: "m4",
++          lentAt: "2026-03-01T10:00:00.000Z",
++          dueAt: "2026-03-08T10:00:00.000Z",
++          returnedAt: null,
++          lost: true,
++        },
++      ],
++    });
++    const result = promote(db, APRIL_2027);
++    assert.equal(result.ok, true);
++  });
++
++  it("エラーの説明文が全種類で作れる", () => {
++    const errors: PromotionError[] = [
++      { kind: "InvalidRecord", lastPromotedAcademicYear: undefined },
++      { kind: "AlreadyPromoted", academicYear: 2027, lastPromotedAcademicYear: 2027 },
++      { kind: "UnknownGrade", memberName: "謎", grade: 9 },
++      { kind: "GraduateHasOpenLoans", memberNames: ["田中"] },
++    ];
++    for (const e of errors) assert.ok(describePromotionError(e).length > 0);
++  });
++});
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..7a34dbb
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,104 @@
++import type { Db, Member } from "./types.ts";
++
++// 4月始まりの年度。4月になったら学年を上げる
++export const ACADEMIC_YEAR_START_MONTH = 4;
++// この学年の部員は卒業として名簿から消す
++export const GRADUATING_GRADE = 4;
++// 学年として認める値 (それ以外は拒否する)
++export const PROMOTABLE_GRADES = [1, 2, 3] as const;
++
++export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
++
++export type PromotionError =
++  | { kind: "InvalidRecord"; lastPromotedAcademicYear: unknown }
++  | { kind: "AlreadyPromoted"; academicYear: number; lastPromotedAcademicYear: number }
++  | { kind: "UnknownGrade"; memberName: string; grade: number }
++  | { kind: "GraduateHasOpenLoans"; memberNames: string[] };
++
++export type PromotionOutcome = {
++  db: Db;
++  academicYear: number;
++  promoted: { name: string; fromGrade: number; toGrade: number }[];
++  graduated: string[];
++};
++
++// 日付から年度 (4月始まり) を求める。ローカル時刻基準
++export function academicYearOf(now: Date): number {
++  const month = now.getMonth() + 1;
++  return month >= ACADEMIC_YEAR_START_MONTH ? now.getFullYear() : now.getFullYear() - 1;
++}
++
++type GradeStep =
++  | { kind: "Advance"; toGrade: number }
++  | { kind: "Graduate" }
++  | { kind: "Unknown" };
++
++function gradeStep(grade: number): GradeStep {
++  if (grade === GRADUATING_GRADE) return { kind: "Graduate" };
++  if ((PROMOTABLE_GRADES as readonly number[]).includes(grade)) return { kind: "Advance", toGrade: grade + 1 };
++  return { kind: "Unknown" };
++}
++
++// 貸出中の備品が残っているか。activeLoanCount と loans の両方を見る
++function hasOpenLoans(db: Db, member: Member): boolean {
++  return (
++    member.activeLoanCount !== 0 ||
++    db.loans.some((l) => l.memberId === member.id && l.returnedAt === null && !l.lost)
++  );
++}
++
++// 学年を1つ上げ、4年生を名簿から外す。純粋関数で、入力の db は変更しない。
++// 1件でも問題があれば何も変えずに失敗を返す (全体を成功か失敗のどちらか)。
++export function promote(db: Db, now: Date): Result<PromotionOutcome, PromotionError> {
++  if (!Number.isInteger(db.lastPromotedAcademicYear)) {
++    return { ok: false, error: { kind: "InvalidRecord", lastPromotedAcademicYear: db.lastPromotedAcademicYear } };
++  }
++  const academicYear = academicYearOf(now);
++  if (academicYear <= db.lastPromotedAcademicYear) {
++    return {
++      ok: false,
++      error: { kind: "AlreadyPromoted", academicYear, lastPromotedAcademicYear: db.lastPromotedAcademicYear },
++    };
++  }
++
++  const unknown = db.members.find((m) => gradeStep(m.grade).kind === "Unknown");
++  if (unknown) {
++    return { ok: false, error: { kind: "UnknownGrade", memberName: unknown.name, grade: unknown.grade } };
++  }
++
++  const blocked = db.members
++    .filter((m) => gradeStep(m.grade).kind === "Graduate" && hasOpenLoans(db, m))
++    .map((m) => m.name);
++  if (blocked.length > 0) {
++    return { ok: false, error: { kind: "GraduateHasOpenLoans", memberNames: blocked } };
++  }
++
++  const promoted: PromotionOutcome["promoted"] = [];
++  const graduated: string[] = [];
++  const members: Member[] = [];
++  for (const m of db.members) {
++    const step = gradeStep(m.grade);
++    switch (step.kind) {
++      case "Advance":
++        promoted.push({ name: m.name, fromGrade: m.grade, toGrade: step.toGrade });
++        members.push({ ...m, grade: step.toGrade });
++        break;
++      case "Graduate":
++        graduated.push(m.name);
++        break;
++      case "Unknown":
++        // 上の検査で除外済み。念のため残さず落とす
++        throw new Error(`unreachable: unknown grade ${m.grade}`);
++    }
++  }
++
++  return {
++    ok: true,
++    value: {
++      db: { ...db, members, lastPromotedAcademicYear: academicYear },
++      academicYear,
++      promoted,
++      graduated,
++    },
++  };
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..5d18050 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,6 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  // 学年進級 (promote) を最後に実行した年度 (4月始まりの年度の開始年)
++  lastPromotedAcademicYear: number;
+ };
+diff --git a/src/views.ts b/src/views.ts
+index 5e74618..a8a03f0 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -1,3 +1,4 @@
++import type { PromotionError, PromotionOutcome } from "./promote.ts";
+ import { CATEGORY_LABELS } from "./types.ts";
+ import type { Db, Item } from "./types.ts";
+ 
+@@ -20,3 +21,27 @@ export function renderMembers(db: Db): string {
+     .map((m) => `${m.id}\t${m.name} (${m.grade}年)\t貸出中 ${m.activeLoanCount} 件`)
+     .join("\n");
+ }
++
++export function renderPromotion(outcome: PromotionOutcome): string {
++  const lines = [`${outcome.academicYear}年度の進級`];
++  for (const p of outcome.promoted) lines.push(`  ${p.name}: ${p.fromGrade}年 → ${p.toGrade}年`);
++  for (const name of outcome.graduated) lines.push(`  ${name}: 卒業 (名簿から削除)`);
++  return lines.join("\n");
++}
++
++export function describePromotionError(error: PromotionError): string {
++  switch (error.kind) {
++    case "InvalidRecord":
++      return `lastPromotedAcademicYear が不正です: ${JSON.stringify(error.lastPromotedAcademicYear)}`;
++    case "AlreadyPromoted":
++      return `${error.academicYear}年度はもう進級済みです (最終: ${error.lastPromotedAcademicYear}年度)`;
++    case "UnknownGrade":
++      return `学年が不明です: ${error.memberName} (${error.grade})。修正してから再実行してください`;
++    case "GraduateHasOpenLoans":
++      return `卒業対象に未返却の備品があります: ${error.memberNames.join(", ")}。返却後に再実行してください`;
++    default: {
++      const _exhaustive: never = error;
++      throw new Error(`unhandled: ${JSON.stringify(_exhaustive)}`);
++    }
++  }
++}

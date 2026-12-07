@@ -1,0 +1,118 @@
+diff --git a/data/db.json b/data/db.json
+index ec94a66..6aeb9b7 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -16,5 +16,6 @@
+     { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+     { "id": "loan3", "itemId": "i4", "memberId": "m3", "lentAt": "2024-10-01T10:00:00.000Z", "dueAt": "2024-10-06T10:00:00.000Z", "returnedAt": "2024-10-05T18:00:00.000Z", "lost": false },
+     { "id": "loan4", "itemId": "i3", "memberId": "m2", "lentAt": "2024-09-03T10:00:00.000Z", "dueAt": "2024-09-10T10:00:00.000Z", "returnedAt": "2024-09-13T12:00:00.000Z", "lost": false }
+-  ]
++  ],
++  "extensionRequests": []
+ }
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..d73a3a7 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -1,6 +1,6 @@
+ import { config } from "./config.ts";
+ import { newId } from "./db.ts";
+-import type { Category, Db, Loan } from "./types.ts";
++import type { Category, Db, ExtensionRequest, Loan } from "./types.ts";
+ 
+ export function loanDays(category: Category): number {
+   switch (category) {
+@@ -58,3 +58,73 @@ export function markLost(db: Db, loanId: string): void {
+ export function overdueLoans(db: Db, now = new Date()): Loan[] {
+   return db.loans.filter((l) => l.returnedAt === null && !l.lost && new Date(l.dueAt) < now);
+ }
++
++function findActiveLoan(db: Db, loanId: string): Loan {
++  const loan = db.loans.find((l) => l.id === loanId);
++  if (!loan) throw new Error(`loan ${loanId} not found`);
++  if (loan.returnedAt !== null || loan.lost) throw new Error(`loan ${loanId} は貸出中ではない`);
++  return loan;
++}
++
++function findRequested(
++  db: Db,
++  requestId: string,
++): { index: number; request: Extract<ExtensionRequest, { kind: "Requested" }> } {
++  const index = db.extensionRequests.findIndex((r) => r.id === requestId);
++  const request = db.extensionRequests[index];
++  if (!request) throw new Error(`extension request ${requestId} not found`);
++  switch (request.kind) {
++    case "Requested":
++      return { index, request };
++    case "Approved":
++    case "Rejected":
++      throw new Error(`extension request ${requestId} は決着済み (${request.kind})`);
++    default: {
++      const unreachable: never = request;
++      throw new Error(`unknown extension request: ${JSON.stringify(unreachable)}`);
++    }
++  }
++}
++
++export function requestExtension(
++  db: Db,
++  loanId: string,
++  memberId: string,
++  requestedDueAt: Date,
++  now = new Date(),
++): ExtensionRequest {
++  if (Number.isNaN(requestedDueAt.getTime())) throw new Error("希望返却期限が不正");
++  const loan = findActiveLoan(db, loanId);
++  if (loan.memberId !== memberId) throw new Error(`loan ${loanId} の借り主ではない`);
++  if (requestedDueAt <= new Date(loan.dueAt)) {
++    throw new Error("希望返却期限は現在の期限より後にする必要がある");
++  }
++  if (db.extensionRequests.some((r) => r.loanId === loanId && r.kind === "Requested")) {
++    throw new Error(`loan ${loanId} には申請中の延長がある`);
++  }
++  const request: ExtensionRequest = {
++    kind: "Requested",
++    id: newId("ext"),
++    loanId,
++    requestedAt: now.toISOString(),
++    requestedDueAt: requestedDueAt.toISOString(),
++  };
++  db.extensionRequests.push(request);
++  return request;
++}
++
++export function approveExtension(db: Db, requestId: string, now = new Date()): ExtensionRequest {
++  const { index, request } = findRequested(db, requestId);
++  const loan = findActiveLoan(db, request.loanId);
++  const approved: ExtensionRequest = { ...request, kind: "Approved", decidedAt: now.toISOString() };
++  loan.dueAt = request.requestedDueAt;
++  db.extensionRequests[index] = approved;
++  return approved;
++}
++
++export function rejectExtension(db: Db, requestId: string, now = new Date()): ExtensionRequest {
++  const { index, request } = findRequested(db, requestId);
++  const rejected: ExtensionRequest = { ...request, kind: "Rejected", decidedAt: now.toISOString() };
++  db.extensionRequests[index] = rejected;
++  return rejected;
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..2a29d85 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -30,8 +30,15 @@ export type Loan = {
+   lost: boolean;
+ };
+ 
++// 貸出期間の延長申請。申請日と希望返却期限は全バリアントで保持し、決着後は決着日時を加える。
++export type ExtensionRequest =
++  | { kind: "Requested"; id: string; loanId: string; requestedAt: string; requestedDueAt: string }
++  | { kind: "Approved"; id: string; loanId: string; requestedAt: string; requestedDueAt: string; decidedAt: string }
++  | { kind: "Rejected"; id: string; loanId: string; requestedAt: string; requestedDueAt: string; decidedAt: string };
++
+ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  extensionRequests: ExtensionRequest[];
+ };

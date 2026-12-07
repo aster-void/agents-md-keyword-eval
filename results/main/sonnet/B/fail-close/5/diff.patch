@@ -1,0 +1,95 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..24a77f3 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -32,10 +33,14 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..298b8a7
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,49 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db, Item } from "./types.ts";
++
++type RowResult = { ok: true; item: Omit<Item, "id"> } | { ok: false; reason: string };
++
++function parseRow(row: string): RowResult {
++  const [name, label, purchasedAt, ...rest] = row.split(",").map((s) => s.trim());
++  if (rest.length > 0) return { ok: false, reason: "列が多すぎる" };
++  if (!name) return { ok: false, reason: "名前が空" };
++  const category = CATEGORY_LABELS.find((c) => c.label === label)?.category;
++  if (!category) return { ok: false, reason: `不明なカテゴリ「${label ?? ""}」` };
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(purchasedAt ?? "") || Number.isNaN(Date.parse(purchasedAt!))) {
++    return { ok: false, reason: `購入日が YYYY-MM-DD でない「${purchasedAt ?? ""}」` };
++  }
++  return { ok: true, item: { name, category, purchasedAt: purchasedAt! } };
++}
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む。
++// 不正な行が 1 つでもあれば何も追加せず throw する (部分取り込みを避ける)。
++// 同名の備品は登録済みとみなしてスキップするので、再実行しても増えない。
++export function importItems(db: Db, csvPath: string): number {
++  const rows = readFileSync(csvPath, "utf8")
++    .split(/\r?\n/)
++    .slice(1)
++    .filter((r) => r.trim() !== "");
++
++  const parsed: Omit<Item, "id">[] = [];
++  const errors: string[] = [];
++  rows.forEach((row, i) => {
++    const r = parseRow(row);
++    if (r.ok) parsed.push(r.item);
++    else errors.push(`${i + 2} 行目: ${r.reason}: ${row}`);
++  });
++  if (errors.length > 0) {
++    throw new Error(`取り込み中止 (何も追加していない):\n${errors.join("\n")}`);
++  }
++
++  const known = new Set(db.items.map((it) => it.name));
++  let added = 0;
++  for (const item of parsed) {
++    if (known.has(item.name)) continue;
++    known.add(item.name);
++    db.items.push({ id: newId("i"), ...item });
++    added++;
++  }
++  return added;
++}

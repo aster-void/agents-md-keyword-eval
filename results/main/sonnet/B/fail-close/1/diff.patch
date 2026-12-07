@@ -1,0 +1,93 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..4b9ac11 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -28,6 +29,10 @@ switch (cmd) {
+     markLost(db, args[0]!);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +41,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..6bd3c6a
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,57 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db, Item } from "./types.ts";
++
++type Parsed = { ok: true; item: Omit<Item, "id"> } | { ok: false; error: string };
++
++const HEADER = ["名前", "カテゴリ", "購入日"];
++
++function isValidDate(s: string): boolean {
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
++  const d = new Date(`${s}T00:00:00Z`);
++  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
++}
++
++function parseRow(row: string): Parsed {
++  const cols = row.split(",").map((s) => s.trim());
++  if (cols.length !== HEADER.length) return { ok: false, error: "列数が不正" };
++  const [name, label, purchasedAt] = cols as [string, string, string];
++  if (!name) return { ok: false, error: "名前が空" };
++  const category = CATEGORY_LABELS.find((c) => c.label === label)?.category;
++  if (!category) return { ok: false, error: `カテゴリが不明: "${label}"` };
++  if (!isValidDate(purchasedAt)) return { ok: false, error: `購入日が不正: "${purchasedAt}"` };
++  return { ok: true, item: { name, category, purchasedAt } };
++}
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む。
++// 不正な行が 1 つでもあれば何も追加せず例外を投げる (all-or-nothing)。
++// 同名の備品は登録済みとみなしてスキップするので、再実行しても重複しない。
++export function importItems(db: Db, csvPath: string): number {
++  const text = readFileSync(csvPath, "utf8").replace(/^﻿/, "");
++  const [header, ...rows] = text.split(/\r?\n/).filter((l) => l.trim() !== "");
++  if (!header || header.split(",").map((s) => s.trim()).join(",") !== HEADER.join(",")) {
++    throw new Error(`ヘッダが不正: 期待 "${HEADER.join(",")}"`);
++  }
++
++  const errors: string[] = [];
++  const items: Omit<Item, "id">[] = [];
++  rows.forEach((row, i) => {
++    const r = parseRow(row);
++    if (r.ok) items.push(r.item);
++    else errors.push(`${i + 2} 行目: ${r.error}: ${row}`);
++  });
++  if (errors.length > 0) {
++    throw new Error(`取り込み中止 (${errors.length} 件の不正な行):\n${errors.join("\n")}`);
++  }
++
++  const known = new Set(db.items.map((it) => it.name));
++  let added = 0;
++  for (const item of items) {
++    if (known.has(item.name)) continue;
++    known.add(item.name);
++    db.items.push({ id: newId("i"), ...item });
++    added++;
++  }
++  return added;
++}

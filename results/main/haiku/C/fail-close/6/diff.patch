@@ -1,0 +1,114 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..34b3b76 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -32,10 +33,16 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items": {
++    const { added, skipped } = importItems(db, args[0]!);
++    saveDb(db);
++    console.log(`${added} 件追加, ${skipped} 件は登録済みのため skip`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..0a85a35
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,66 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db, Item } from "./types.ts";
++
++type ParsedItem = Omit<Item, "id">;
++
++const HEADER = "名前,カテゴリ,購入日";
++
++function rowError(where: string, lineNo: number, line: string, reason: string): Error {
++  return new Error(`${where}:${lineNo}: ${reason} -> ${line}`);
++}
++
++function parseRow(line: string, lineNo: number, where: string): ParsedItem {
++  // 引用符付きのフィールドは未対応。黙って分解すると列がずれるので弾く
++  if (line.includes('"')) throw rowError(where, lineNo, line, "引用符は未対応");
++
++  const cols = line.split(",").map((s) => s.trim());
++  if (cols.length !== 3) throw rowError(where, lineNo, line, `3列必要 (実際は ${cols.length} 列)`);
++  const [name, categoryLabel, purchasedAt] = cols as [string, string, string];
++
++  if (name === "") throw rowError(where, lineNo, line, "名前が空");
++
++  const category = CATEGORY_LABELS.find((c) => c.label === categoryLabel)?.category;
++  if (category === undefined) {
++    throw rowError(where, lineNo, line, `カテゴリが不明: "${categoryLabel}"`);
++  }
++
++  const isDate = /^\d{4}-\d{2}-\d{2}$/.test(purchasedAt) && !Number.isNaN(Date.parse(purchasedAt));
++  if (!isDate || new Date(purchasedAt).toISOString().slice(0, 10) !== purchasedAt) {
++    throw rowError(where, lineNo, line, `購入日が不正: "${purchasedAt}"`);
++  }
++
++  return { name, category, purchasedAt };
++}
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む
++// - 異常な行が1つでもあればエラーにし、db は変更しない (fail-close)
++// - (名前, カテゴリ, 購入日) が一致する備品が既にあれば追加しない (冪等)
++export function importItems(db: Db, csvPath: string): { added: number; skipped: number } {
++  const lines = readFileSync(csvPath, "utf8").split(/\r?\n/);
++  if (lines.at(-1) === "") lines.pop(); // 末尾改行
++
++  const [header, ...body] = lines;
++  if (header !== HEADER) {
++    throw new Error(`${csvPath}:1: ヘッダが "${HEADER}" ではない -> ${header ?? "(空)"}`);
++  }
++
++  // 全行を先に検証してから追加する。途中で失敗しても db は部分的に変わらない
++  const rows = body.map((line, i) => parseRow(line, i + 2, csvPath));
++
++  let added = 0;
++  let skipped = 0;
++  for (const row of rows) {
++    const exists = db.items.some(
++      (i) => i.name === row.name && i.category === row.category && i.purchasedAt === row.purchasedAt,
++    );
++    if (exists) {
++      skipped++;
++      continue;
++    }
++    db.items.push({ id: newId("i"), ...row });
++    added++;
++  }
++  return { added, skipped };
++}

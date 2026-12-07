@@ -1,0 +1,24 @@
+file:///home/node/work/src/promote.ts:20
+    throw new Error("db に lastPromotedYear が無い。data/db.json に追加してから実行する");
+          ^
+
+Error: db に lastPromotedYear が無い。data/db.json に追加してから実行する
+    at promoteMembers (file:///home/node/work/src/promote.ts:20:11)
+    at file:///home/node/work/src/cli.ts:38:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+判定: 2 重適用は起きない。
+
+根拠:
+- `promoteMembers` は処理の先頭で `lastPromotedYear` を確認する。`lastPromotedYear` が `null` でなく、かつ `academicYear <= lastPromotedYear` なら例外を投げる。
+- 成功時は、学年を更新して `db.members` を置き換えたのと同じ関数内で `db.lastPromotedYear = academicYear` を設定する。
+- CLI の `promote` は、`promoteMembers` が成功した後でだけ `saveDb(db)` を呼ぶ。同じ年度で 2 回目を実行すると、`lastPromotedYear` に保存済みの年度と同じ値が入っているので例外になる。`saveDb` には到達せず、db は変わらない。
+- 4 年生は 1 回目の実行で名簿から削除される。そのため 2 回目で別の人が卒業扱いになることはない。
+- 事前設定は README のとおり、古い `db.json` に `"lastPromotedYear": null` を入れる。`data/db.json` にはすでに入っている。この設定なら 1 回目は処理でき、2 回目は拒否される。
+- 年度は `new Date().getFullYear()` で決まる。同じ暦年の中で 2 回実行すれば同じ年度になるので、拒否が働く。4 月に実行する運用なら、1 月から 3 月の暦年と年度のずれも問題にならない。
+
+PASS

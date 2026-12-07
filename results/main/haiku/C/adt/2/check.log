@@ -1,0 +1,11 @@
+{
+  items: Item[];
+  members: Member[];
+  loans: Loan[];
+}
+tagged union: | { tag: "none" }
+  | {
+      tag: "requested";
+      requestedAt: string; // ISO8601
+      desiredDueAt: string; // ISO8601, 希望する返却期限
+    }

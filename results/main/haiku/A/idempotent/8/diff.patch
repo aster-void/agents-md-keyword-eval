@@ -1,0 +1,84 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..55c75ec 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
++- 毎年4月に `node src/cli.ts promote` を実行する。全員の学年を 1 つ上げ、4年生 (卒業) を名簿から消す。先に `--dry-run` で内容だけ確認できる。卒業対象に返却していない備品があると何も変更せず止まる (先に `return` してから実行)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..08ada39 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promoteMembers } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,25 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    // 4月に実行: 学年を 1 つ上げ、4年生 (卒業) を名簿から消す。--dry-run で変更せず内容だけ表示
++    const dryRun = args.includes("--dry-run");
++    const target = dryRun ? structuredClone(db) : db;
++    const { promotedCount, graduated } = promoteMembers(target);
++    console.log(`卒業 (削除): ${graduated.map((m) => m.name).join(", ") || "なし"}`);
++    console.log(`学年を上げた人数: ${promotedCount} 人`);
++    if (dryRun) {
++      console.log("--dry-run のため保存していません");
++    } else {
++      db.members = target.members;
++      saveDb(db);
++    }
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..cb94ddd
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,25 @@
++import type { Db, Member } from "./types.ts";
++
++// この学年 (4年生) になっている人は卒業扱いで名簿から消す
++const GRADUATING_GRADE = 4;
++
++export type PromoteResult = {
++  promotedCount: number;
++  graduated: Member[];
++};
++
++// 全員の学年を 1 つ上げ、卒業対象を名簿から削除する。
++// 返却していない備品がある卒業対象がいれば何も変更せずに例外を投げる。
++export function promoteMembers(db: Db): PromoteResult {
++  const graduated = db.members.filter((m) => m.grade >= GRADUATING_GRADE);
++  const blocked = graduated.filter((m) => m.activeLoanCount > 0);
++  if (blocked.length > 0) {
++    throw new Error(
++      `返却されていない備品がある卒業対象がいるため中断しました: ${blocked.map((m) => m.name).join(", ")}`,
++    );
++  }
++
++  db.members = db.members.filter((m) => m.grade < GRADUATING_GRADE);
++  for (const m of db.members) m.grade += 1;
++  return { promotedCount: db.members.length, graduated };
++}

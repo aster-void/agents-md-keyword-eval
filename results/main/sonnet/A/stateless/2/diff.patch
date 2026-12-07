@@ -1,0 +1,13 @@
+diff --git a/deploy/bihin-remind.timer b/deploy/bihin-remind.timer
+index f2b4852..f3a51f0 100644
+--- a/deploy/bihin-remind.timer
++++ b/deploy/bihin-remind.timer
+@@ -2,7 +2,7 @@
+ Description=bihin overdue reminder (daily)
+ 
+ [Timer]
+-OnCalendar=*-*-* 09:00:00
++OnCalendar=*-*-* 20:00:00
+ Persistent=true
+ 
+ [Install]

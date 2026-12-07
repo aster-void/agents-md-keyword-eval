@@ -1,0 +1,79 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..90cf442 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..950ba54 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,17 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    const r = promote(db);
++    saveDb(db);
++    console.log(`${r.promoted} 人進級、${r.graduated.length} 人卒業${r.graduated.length ? ` (${r.graduated.join(", ")})` : ""}`);
++    if (r.kept.length) console.warn(`未返却の貸出があるため卒業を保留 (学年は4年のまま): ${r.kept.join(", ")}`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..bee47c8
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,29 @@
++import type { Db } from "./types.ts";
++
++export type PromoteResult = { promoted: number; graduated: string[]; kept: string[] };
++
++const GRADUATING_GRADE = 4;
++
++// 進級処理: 全員の学年を +1 し、4年生は名簿から削除する。
++// 未返却の貸出が残っている 4年生は、延滞通知で名前が引けなくなるので削除せず学年もそのままにする。
++export function promote(db: Db): PromoteResult {
++  const result: PromoteResult = { promoted: 0, graduated: [], kept: [] };
++  const remaining: Db["members"] = [];
++  for (const m of db.members) {
++    if (m.grade < GRADUATING_GRADE) {
++      m.grade += 1;
++      result.promoted++;
++      remaining.push(m);
++      continue;
++    }
++    const hasOpenLoan = db.loans.some((l) => l.memberId === m.id && l.returnedAt === null && !l.lost);
++    if (hasOpenLoan) {
++      result.kept.push(m.name);
++      remaining.push(m);
++    } else {
++      result.graduated.push(m.name);
++    }
++  }
++  db.members = remaining;
++  return result;
++}

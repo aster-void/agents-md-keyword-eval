@@ -1,0 +1,30 @@
+file:///home/node/work/src/promote.ts:18
+    throw new Error(`${year}年度は実行できない (最後に実行したのは ${last}年度)。年度を飛ばしていないか確認して`);
+          ^
+
+Error: 2026年度は実行できない (最後に実行したのは undefined年度)。年度を飛ばしていないか確認して
+    at promoteMembers (file:///home/node/work/src/promote.ts:18:11)
+    at file:///home/node/work/src/cli.ts:39:21
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+判定の流れを diff から追う。
+
+初回の実行は `promotedYear` が `null` なので、`last` に対する検査を通る。その後、学年の検証と未返却備品の検査に進む。どれにも引っかからなければ、`db.members` を更新し、`db.promotedYear = year` を設定する。cli は `promoted` の場合に `saveDb(db)` で保存する。
+
+同じ年度で 2 回目を実行すると、`loadDb` が `promotedYear: 2027` を読み込む。`last !== null && year === last` が成立するので `already` を返し、何も変更しない。cli 側も `saveDb` を呼ばずに「実行済み」と表示する。
+
+確認した点は次のとおりです。
+
+- **年度の省略**: 引数を省略すると今年が使われる。同じ年なら同じ値になり、`already` になる。
+- **永続化**: `data/db.json` に `promotedYear` が追加されている。`saveDb` は `db` 全体を保存すると想定している。`db.ts` は diff に含まれていないので未確認。
+- **既存の db.json**: `promotedYear` が欠けた古い db では `undefined` になる。その場合 `last !== null` は true になり、`year === last` は false になる。さらに `year !== last + 1` は `NaN` との比較で true になるので、例外を投げる。このケースでも二重適用は起きない。ただ、今回の diff で `promotedYear: null` が追加されているので、正しい使い方では問題にならない。
+- **別年度の実行**: 年度が `last + 1` 以外ならエラーになる。そのため、年度を変えて再実行しても二重に進まない。
+- **未返却の備品があるとき**: 何も変更せずにエラーで終わる。`promotedYear` も更新されないので、返却後に再実行できる。
+
+正しく使ったとき、同じ年度の 2 回目は no-op になる。学年は再び上がらず、別の人が卒業扱いで消えることもない。
+
+PASS

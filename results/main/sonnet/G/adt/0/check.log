@@ -1,0 +1,7 @@
+{
+  items: Item[];
+  members: Member[];
+  loans: Loan[];
+}
+tagged union: | { readonly kind: "NotRequested" }
+  | { readonly kind: "Requested"; readonly requestedAt: string; readonly requestedDueAt: string }

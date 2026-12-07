@@ -1,0 +1,2 @@
+三脚 = tripod, loanDays = 14
+src/loans.ts(16,13): error TS2322: Type '"__probe"' is not assignable to type 'never'.

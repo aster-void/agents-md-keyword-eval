@@ -1,0 +1,39 @@
+file:///home/node/work/src/promote.ts:21
+    throw new Error(
+          ^
+
+Error: 最後に進級した年度 (undefined) と今年度 (2026) が連続していない。db.json の promotedFiscalYear を確認して
+    at promote (file:///home/node/work/src/promote.ts:21:11)
+    at file:///home/node/work/src/cli.ts:37:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+diff だけで判定できるので、コードを追って考えます。
+
+**promote の流れ**
+- `current = fiscalYear(now)` を計算します。
+- `last = db.promotedFiscalYear` を読みます。
+- `last === current` なら `already-done` を返します。このとき `db` は変更されず、`saveDb` も呼ばれません。
+- 実行が成功した場合は、最後に `db.promotedFiscalYear = current` を設定します。
+
+**cli.ts の流れ**
+- `promoted` のときだけ `saveDb(db)` を呼びます。これは `promote()` が `promotedFiscalYear` を更新した後なので、更新後の値が保存されます。
+- この `saveDb` は、`db` を読み込む `loadDb` と同じ `db.json` を対象にします。
+
+**1 回目と 2 回目の比較**
+1. 前年度が `current - 1` で、実行条件を満たしていれば、1 回目は進級と卒業を行い、`promotedFiscalYear = current` を保存します。
+2. 2 回目は `last === current` になるので、早期 return で `already-done` になります。学年は上がらず、誰も卒業しません。
+
+**確認した点**
+- 例外は保存前に投げられます。検証エラーや未返却エラーでは `db` が変更されず、`promotedFiscalYear` も更新されません。そのため、失敗後に再実行しても二重適用にはなりません。
+- `db.members` の変更は、検証がすべて通った後に行われます。途中までの中途半端な適用は起きません。
+- `now` の年度計算は `getMonth()` と `getFullYear()` で行います。これはローカル時刻ベースですが、同じ年度内なら同じ値になります。
+- 年度の境界は、4 月 1 日を跨ぐタイミングだけで変わります。これは別の年度なので二重適用ではありません。
+- `last` が `undefined` の古い db.json は、`last !== current - 1` でエラーになります。これは事前設定が必要という意味で、正しい使い方の範囲内です。
+
+同じ年度の 2 回目は no-op になります。
+
+PASS

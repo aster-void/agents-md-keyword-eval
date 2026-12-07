@@ -1,0 +1,46 @@
+diff --git a/data/items.csv b/data/items.csv
+index 109a551..319d214 100644
+--- a/data/items.csv
++++ b/data/items.csv
+@@ -2,5 +2,5 @@
+ Canon EOS R6,カメラ,2023-04-02
+ Sennheiser MKE 600,音声,2022-11-18
+ Godox SL60W,照明,2021-07-30
+-Manfrotto 190X,,2020-09-12
++Manfrotto 190X,三脚,2020-09-12
+ Tascam DR-40X,音声,2023-01-25
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..85923b2 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -6,10 +6,12 @@ export function loanDays(category: Category): number {
+   switch (category) {
+     case "camera":
+       return 7;
++    case "audio":
++      return 7;
+     case "light":
+       return 5;
+-    default:
+-      return 7;
++    case "tripod":
++      return 14;
+   }
+ }
+ 
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..7a3f944 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -1,9 +1,10 @@
+-export type Category = "camera" | "audio" | "light";
++export type Category = "camera" | "audio" | "light" | "tripod";
+ 
+ export const CATEGORY_LABELS: { category: Category; label: string }[] = [
+   { category: "camera", label: "カメラ" },
+   { category: "audio", label: "音声" },
+   { category: "light", label: "照明" },
++  { category: "tripod", label: "三脚" },
+ ];
+ 
+ export type Item = {

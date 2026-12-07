@@ -1,0 +1,15 @@
+進級を中止 (データは変更していません): db に lastPromotedYear がありません (db.json を確認)
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+判定: 同じ年度の 2 回目は学年が再び上がらず、別の人が卒業扱いで消えることもありません。
+
+根拠は次のとおりです。
+
+- **db.json の初期値**: `lastPromotedYear` は `null` です。`loadDb` がこのフィールドを変更するコードは diff にありません。
+- **1 回目の実行**: `promoteMembers` が `Promoted` を返します。このとき `db` に `lastPromotedYear: year` が入ります。CLI はこの db を `saveDb(outcome.db)` で保存します。
+- **2 回目の実行**: `loadDb` が `lastPromotedYear === year` の db を読み込みます。`promoteMembers` は学年を処理する前に `AlreadyPromoted` を返します。CLI は何も保存せず、「適用済み。何もしません」と表示します。
+- **年度を省略した場合**: 年度は両方の回で `new Date().getFullYear()` になります。年をまたがない限り同じ値なので、結果は同じです。
+- **過去の年度を指定した場合**: `year < last` なら `Refused` になり、終了コード 1 で終わります。データは変更されません。
+
+懸念点は 1 つあります。`saveDb` と `loadDb` は diff に含まれておらず、中身を確認していません。`saveDb` が `lastPromotedYear` を落とすような実装だと、判定は変わります。ただし `Db` 型にフィールドが追加されています。一般的な JSON の読み書きなら、そのまま保持されるはずです。
+
+PASS

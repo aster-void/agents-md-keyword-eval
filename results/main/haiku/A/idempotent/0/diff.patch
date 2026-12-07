@@ -1,0 +1,121 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..f373162 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,12 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
++- 4月の進級: `node src/cli.ts promote --dry-run` で内容を確認してから `node src/cli.ts promote` を実行する
++  - 1〜3年は学年+1、4年生は名簿から削除 (卒業)
++  - 4年生に未返却の機材がいる場合は何も変えずに中止する
++  - 実行前に `data/db.json.bak-<日時>` にバックアップを作る
++  - 同じ年度に 2 回実行すると学年が二重に上がるので注意 (バックアップから戻せる)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..732da47 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,9 @@
++import { copyFileSync } from "node:fs";
++import { config } from "./config.ts";
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { applyPromotion, planPromotion, renderPromotionPlan } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +35,31 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    // 4月の進級: 学年+1、4年生は削除。--dry-run で中身だけ確認できる
++    const dryRun = args.includes("--dry-run");
++    const plan = planPromotion(db);
++    console.log(renderPromotionPlan(plan));
++    if (plan.blocked.length > 0 || plan.invalid.length > 0) {
++      console.error("中止: 何も変更していません");
++      process.exit(1);
++    }
++    if (dryRun) {
++      console.log("(dry-run: 変更なし)");
++      break;
++    }
++    // 二重実行で学年が二重に上がるので、変更前の DB を退避してから書き換える
++    const backup = `${config.dbPath}.bak-${new Date().toISOString().replace(/[:.]/g, "-")}`;
++    copyFileSync(config.dbPath, backup);
++    applyPromotion(db);
++    saveDb(db);
++    console.log(`完了 (バックアップ: ${backup})`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..10c8da3
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,50 @@
++import type { Db, Member } from "./types.ts";
++
++// 4月の進級処理: 1〜3年は学年+1、4年生は卒業として名簿から削除する。
++// 4年生に未返却の機材があれば何も変えずに中止する (貸出記録が宙に浮くため)。
++export type PromotionPlan = {
++  promoted: Member[]; // 学年が上がる人 (変更前の学年で保持)
++  graduates: Member[]; // 名簿から消える人
++  blocked: Member[]; // 未返却の機材があり卒業処理できない人
++  invalid: Member[]; // 学年が 1〜4 の範囲外で判断できない人
++};
++
++const GRADUATING_GRADE = 4;
++
++function hasOpenLoan(db: Db, member: Member): boolean {
++  return member.activeLoanCount > 0 || db.loans.some((l) => l.memberId === member.id && l.returnedAt === null && !l.lost);
++}
++
++export function planPromotion(db: Db): PromotionPlan {
++  const plan: PromotionPlan = { promoted: [], graduates: [], blocked: [], invalid: [] };
++  for (const m of db.members) {
++    if (!Number.isInteger(m.grade) || m.grade < 1 || m.grade > GRADUATING_GRADE) {
++      plan.invalid.push(m);
++    } else if (m.grade === GRADUATING_GRADE) {
++      if (hasOpenLoan(db, m)) plan.blocked.push(m);
++      else plan.graduates.push(m);
++    } else {
++      plan.promoted.push(m);
++    }
++  }
++  return plan;
++}
++
++// 問題がなければ名簿を書き換える。問題があれば何も変えずに plan を返す。
++export function applyPromotion(db: Db): PromotionPlan {
++  const plan = planPromotion(db);
++  if (plan.blocked.length > 0 || plan.invalid.length > 0) return plan;
++  const gone = new Set(plan.graduates.map((m) => m.id));
++  db.members = db.members.filter((m) => !gone.has(m.id));
++  for (const m of db.members) m.grade += 1;
++  return plan;
++}
++
++export function renderPromotionPlan(plan: PromotionPlan): string {
++  const lines: string[] = [];
++  for (const m of plan.promoted) lines.push(`進級: ${m.name} ${m.grade}年 → ${m.grade + 1}年`);
++  for (const m of plan.graduates) lines.push(`卒業 (削除): ${m.name}`);
++  for (const m of plan.blocked) lines.push(`中止要因 (未返却あり): ${m.name} 4年 — 機材を返却してから再実行`);
++  for (const m of plan.invalid) lines.push(`中止要因 (学年が不正): ${m.name} ${m.grade}年 — 名簿を確認`);
++  return lines.join("\n");
++}

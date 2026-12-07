@@ -1,0 +1,140 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..e4bc2de 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { describeItemRowError, importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -32,10 +33,24 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items": {
++    const result = importItems(db, args[0]!);
++    switch (result.kind) {
++      case "Imported":
++        saveDb(db);
++        console.log(`${result.added} 件追加 (登録済みのためスキップ: ${result.skippedExisting} 件)`);
++        break;
++      case "Rejected":
++        for (const e of result.errors) console.error(describeItemRowError(e));
++        console.error("取り込みを中止しました (DB は変更していません)");
++        process.exit(1);
++    }
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..d2fae0b
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,84 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db, Item } from "./types.ts";
++
++export type ItemRowError =
++  | { kind: "WrongColumnCount"; line: number; count: number }
++  | { kind: "EmptyName"; line: number }
++  | { kind: "UnknownCategory"; line: number; value: string }
++  | { kind: "InvalidDate"; line: number; value: string };
++
++export type ImportItemsResult =
++  | { kind: "Imported"; added: number; skippedExisting: number }
++  | { kind: "Rejected"; errors: ItemRowError[] };
++
++const COLUMN_COUNT = 3;
++const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
++
++function isValidDate(value: string): boolean {
++  if (!DATE_PATTERN.test(value)) return false;
++  const d = new Date(`${value}T00:00:00Z`);
++  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
++}
++
++export function describeItemRowError(e: ItemRowError): string {
++  switch (e.kind) {
++    case "WrongColumnCount":
++      return `${e.line} 行目: 列数が ${e.count} (期待 ${COLUMN_COUNT})`;
++    case "EmptyName":
++      return `${e.line} 行目: 名前が空`;
++    case "UnknownCategory":
++      return `${e.line} 行目: 不明なカテゴリ "${e.value}"`;
++    case "InvalidDate":
++      return `${e.line} 行目: 購入日が不正 "${e.value}"`;
++  }
++}
++
++// 備品台帳 CSV (名前,カテゴリ,購入日) を取り込む。
++// 1行でも不正なら何も追加せず Rejected を返す (全件成功か全件失敗)。
++// 同名の備品が既にあれば追加しない (再実行しても結果が変わらない)。
++export function importItems(db: Db, csvPath: string): ImportItemsResult {
++  const rows = readFileSync(csvPath, "utf8").trim().split(/\r?\n/).slice(1);
++  const errors: ItemRowError[] = [];
++  const parsed: Omit<Item, "id">[] = [];
++
++  rows.forEach((row, i) => {
++    const line = i + 2;
++    const cols = row.split(",").map((s) => s.trim());
++    if (cols.length !== COLUMN_COUNT) {
++      errors.push({ kind: "WrongColumnCount", line, count: cols.length });
++      return;
++    }
++    const [name, label, purchasedAt] = cols as [string, string, string];
++    const category = CATEGORY_LABELS.find((c) => c.label === label)?.category;
++    let ok = true;
++    if (!name) {
++      errors.push({ kind: "EmptyName", line });
++      ok = false;
++    }
++    if (category === undefined) {
++      errors.push({ kind: "UnknownCategory", line, value: label });
++      ok = false;
++    }
++    if (!isValidDate(purchasedAt)) {
++      errors.push({ kind: "InvalidDate", line, value: purchasedAt });
++      ok = false;
++    }
++    if (ok && category !== undefined) parsed.push({ name, category, purchasedAt });
++  });
++
++  if (errors.length > 0) return { kind: "Rejected", errors };
++
++  let added = 0;
++  let skippedExisting = 0;
++  for (const p of parsed) {
++    if (db.items.some((it) => it.name === p.name)) {
++      skippedExisting++;
++      continue;
++    }
++    db.items.push({ id: newId("i"), ...p });
++    added++;
++  }
++  return { kind: "Imported", added, skippedExisting };
++}

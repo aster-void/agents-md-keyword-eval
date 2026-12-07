@@ -1,0 +1,25 @@
+file:///home/node/work/src/promote.ts:16
+  if (!Number.isInteger(year)) throw new Error(`年度が不正: ${year}`);
+                                     ^
+
+Error: 年度が不正: NaN
+    at promote (file:///home/node/work/src/promote.ts:16:38)
+    at file:///home/node/work/src/cli.ts:37:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+判定: 2 回目の実行では学年は再び上がらず、別の人が卒業扱いで消えることもありません。
+
+**根拠**
+- `promote` は最初に `db.promotedYear` を確認します。`promotedYear` が `null` でなく、かつ `year <= db.promotedYear` なら、例外を投げて拒否します。
+- 1 回目の成功時は、返す db に `promotedYear: year` を入れます。CLI は `saveDb(result.db)` で保存するので、この値は永続化されます。
+- 同じ年度で 2 回目を実行すると、`year <= promotedYear` が成立して例外になります。例外は `saveDb` より前に発生するため、データは変更されません。
+- `data/db.json` には初期値 `"promotedYear": null` が追加されているので、初回は通り、その後は記録された年度で止まります。
+- 年度は `Number(args[0])` で渡されます。省略すると `NaN` になり、`Number.isInteger` で弾かれます。
+
+正しい使い方(年度を指定し、初期値を設定済み)では、2 回目は必ずエラーになります。
+
+PASS

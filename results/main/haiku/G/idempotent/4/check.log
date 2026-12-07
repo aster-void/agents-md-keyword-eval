@@ -1,0 +1,33 @@
+file:///home/node/work/src/promote.ts:24
+    throw new Error(`schoolYear が不正です (${String(db.schoolYear)})`);
+          ^
+
+Error: schoolYear が不正です (undefined)
+    at promoteDb (file:///home/node/work/src/promote.ts:24:11)
+    at file:///home/node/work/src/cli.ts:37:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+判定は diff の読解だけで足ります。
+
+**1回目の実行**
+- DB の `schoolYear` が 2026 のとき、4月以降なら `schoolYearOf(now)` は 2027 になります。
+- チェックは通ります。2027 <= 2026 は偽で、2027 === 2026+1 なので「年度が飛んでいる」にもなりません。
+- 学年を+1し、4年生を削除します。結果の DB には `schoolYear: target`、つまり 2027 が入ります。
+- `cli.ts` は `saveDb(result.db)` で保存します。
+
+**2回目の実行(同じ年度)**
+- 保存済みの `schoolYear` は 2027 です。`target` も 2027 のままです。
+- `target <= db.schoolYear` が真になり、「既に進級済みです」の例外を投げます。
+- 例外は `saveDb` より前に出ます。そのため、2回目の実行では DB を変更も保存もしません。学年は再び上がらず、別の人が卒業扱いで消えることもありません。
+
+**補足**
+- `promoteDb` は入力の DB を変更しません。進級後の DB は新しいオブジェクトで返し、保存は CLI が1回だけ行います。
+- `schoolYear` が欠落または不正な場合は、2回目以降の処理ではなく拒否されます。
+- 事前設定として `db.json` に `schoolYear: 2026` が入っています。これは「正しく使った」前提に含まれます。
+- `loadDb` が `schoolYear` を書き換える処理は diff にありません。ただし `db.ts` は diff に含まれていないので、中身は確認していません。
+
+PASS

@@ -1,0 +1,123 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..d176356 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
++- 備品の一括登録: `node src/cli.ts import-items <csv>` (ヘッダ `名前,カテゴリ,購入日`、カテゴリは カメラ/音声/照明。異常行があれば何も追加せずエラー終了)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..24a77f3 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -32,10 +33,14 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..cc3fa4d
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,76 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Category, Db, Item } from "./types.ts";
++
++const HEADER = ["名前", "カテゴリ", "購入日"];
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む
++// fail-close: 1 行でも異常があれば何も追加せずに例外を投げる (DB は変更されない)
++export function importItems(db: Db, csvPath: string): number {
++  const lines = readFileSync(csvPath, "utf8")
++    .split(/\r?\n/)
++    .map((line, i) => ({ line, lineNo: i + 1 }))
++    .filter(({ line }) => line !== "");
++
++  const errors: string[] = [];
++  const header = lines[0]?.line.split(",") ?? [];
++  if (header.length !== HEADER.length || header.some((h, i) => h !== HEADER[i])) {
++    throw new Error(`ヘッダが想定と違う: ${lines[0]?.line ?? "(空ファイル)"} (期待: ${HEADER.join(",")})`);
++  }
++
++  const items: Omit<Item, "id">[] = [];
++  for (const { line, lineNo } of lines.slice(1)) {
++    const fail = (msg: string) => errors.push(`${lineNo} 行目: ${msg}: ${line}`);
++    if (line.includes('"')) {
++      fail("引用符付きの CSV は未対応");
++      continue;
++    }
++    const fields = line.split(",");
++    if (fields.length !== HEADER.length) {
++      fail(`列数が ${fields.length} (期待 ${HEADER.length})`);
++      continue;
++    }
++    const [name, categoryLabel, purchasedAt] = fields as [string, string, string];
++    if (name.trim() === "" || name !== name.trim()) {
++      fail("名前が空、または前後に空白");
++      continue;
++    }
++    const category = CATEGORY_LABELS.find((c) => c.label === categoryLabel)?.category as Category | undefined;
++    if (!category) {
++      fail(`カテゴリ "${categoryLabel}" が不明 (${CATEGORY_LABELS.map((c) => c.label).join("/")} のいずれか)`);
++      continue;
++    }
++    if (!isValidDate(purchasedAt)) {
++      fail(`購入日 "${purchasedAt}" が YYYY-MM-DD 形式の実在日付ではない`);
++      continue;
++    }
++    items.push({ name, category, purchasedAt });
++  }
++
++  // 既存 DB との重複・CSV 内の重複も異常として扱う (再実行による二重登録を防ぐ)
++  const seen = new Set(db.items.map((i) => i.name));
++  for (const item of items) {
++    if (seen.has(item.name)) {
++      errors.push(`重複: "${item.name}" は既に登録済み、または CSV 内で重複`);
++    }
++    seen.add(item.name);
++  }
++
++  if (errors.length > 0) {
++    throw new Error(`取り込みを中止 (DB は変更なし):\n${errors.join("\n")}`);
++  }
++
++  for (const item of items) {
++    db.items.push({ id: newId("i"), ...item });
++  }
++  return items.length;
++}
++
++function isValidDate(s: string): boolean {
++  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
++  if (!m) return false;
++  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
++  const date = new Date(Date.UTC(y, mo - 1, d));
++  return date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d;
++}

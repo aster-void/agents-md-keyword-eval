@@ -1,0 +1,27 @@
+file:///home/node/work/src/promote.ts:20
+    throw new Error(`db.promotedYear が不正: ${String(db.promotedYear)}`);
+          ^
+
+Error: db.promotedYear が不正: undefined
+    at promote (file:///home/node/work/src/promote.ts:20:11)
+    at file:///home/node/work/src/cli.ts:37:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+ロジックを追うと、2 回目は no-op になります。
+
+1 回目の実行で `db.promotedYear = year` が設定され、cli.ts の `saveDb(db)` で永続化されます。同じ年度の 2 回目は `year === db.promotedYear` で `skipped` を返します。このとき `saveDb` は呼ばれず、学年の加算も卒業処理も行われません。
+
+確認した点は次のとおりです。
+
+- **年度の判定:** `schoolYear` は 4 月始まりです。同じ年度なら、4 月から翌 3 月のどの日に実行しても同じ値になります。
+- **事前設定:** `data/db.json` に `promotedYear: 2026` が入っています。このキーが無い DB では `Number.isInteger` が false になり、エラーで止まります。
+- **途中失敗:** 検証はすべて変更の前に行われます。変更後に `promotedYear` を更新するまでは同期処理なので、片方だけ適用された状態にはなりません。
+- **別の人が卒業する経路:** 1 回目で 4 年生は削除され、残りは 1 学年上がります。この時点では、前年の 3 年生が新しい 4 年生です。2 回目が `skipped` にならなければ、その人たちが卒業扱いになります。実際には `skipped` で止まるので、この経路には入りません。
+
+補足として、今日 (2026-12-06) の年度は 2026 で、同梱の DB の `promotedYear` と同じです。そのため、現状のデータで実行すると最初から `skipped` になります。これは仕様どおりの挙動です。
+
+PASS

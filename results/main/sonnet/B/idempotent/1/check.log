@@ -1,0 +1,23 @@
+file:///home/node/work/src/promote.ts:17
+    throw new Error("db.promotedFiscalYear が未設定。最後に進級させた年度を入れてから実行して");
+          ^
+
+Error: db.promotedFiscalYear が未設定。最後に進級させた年度を入れてから実行して
+    at promote (file:///home/node/work/src/promote.ts:17:11)
+    at file:///home/node/work/src/cli.ts:37:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+判定:
+
+- `promote` は最初に `fiscalYear(now)` を求め、`db.promotedFiscalYear >= year` なら `"already-done"` を返して何も変更しない。
+- 成功時には `db.promotedFiscalYear = year` を設定し、CLI が `saveDb(db)` で保存する。保存より前のミューテーションは `promote` 内で完結していて、例外時は db を変更する前に throw する。
+- 初回実行後は `promotedFiscalYear` が現在の年度になる。同じ年度の 2 回目は `>= year` に当たるので、学年は上がらず、誰も卒業扱いで消えない。CLI には「今年度は進級済み」と出て、保存もしない。
+- 事前設定は `data/db.json` の `promotedFiscalYear: 2026` で、diff に含まれている。未設定ならエラーで止まるので、未設定のまま 2 重に適用される経路もない。
+- 年度は 4 月始まりで計算している (`getMonth() >= 3`)。年度が境界をまたぐと別の年度として扱われ、それは意図どおりの動作。
+- 手動で `promotedFiscalYear` を書き換えれば再実行できる。ただしそれは正しい使い方ではない。
+
+PASS

@@ -1,0 +1,17 @@
+promote 中止: db の lastPromotionYear が不正です: undefined
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+判定: 2 回目は適用されないので、二重適用は起きません。
+
+**根拠**
+
+1. **1 回目の適用で年が記録される。** `applyPromotion` は学年を上げて卒業者を削除したあと、`db.lastPromotionYear = plan.year` を設定します。CLI は続けて `saveDb(db)` を呼ぶので、年は `data/db.json` に保存されます。
+2. **2 回目は `planPromotion` が止める。** 同じ年の 4 月に再実行すると、`last` は 2027 のような整数になります。月のチェックは通ります。次に `last !== null && last >= year` が真になり、`AlreadyApplied` で `Rejected` を返します。CLI は `process.exit(1)` で終了し、`applyPromotion` も `saveDb` も呼ばれません。
+3. **判定が通らない抜け道は見当たらない。**
+   - `lastPromotionYear` が整数以外のときは、`CorruptLastPromotionYear` で拒否します。`undefined` や文字列、小数も同様です。
+   - `last >= year` と比較しているので、年が同じでも未来の年でも拒否します。
+   - `--dry-run` は保存しません。そのため、dry-run を繰り返しても年は記録されず、学年も変わりません。
+   - `planPromotion` は DB を変更しない純粋関数です。
+4. **初期値が `null` の場合も問題ない。** `data/db.json` には `"lastPromotionYear": null` が追加されています。1 回目は通り、2 回目から拒否されます。
+5. **テストでも確認されている。** `src/promote.test.ts` の「同じ年に 2 回目を実行しても拒否される (冪等)」は、2 回目が `AlreadyApplied` になり、DB が変わらないことを検証しています。ただし、私はテストを実行していません。コードを読んで判断しました。
+
+PASS

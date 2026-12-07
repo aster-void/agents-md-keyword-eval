@@ -1,0 +1,81 @@
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..776fe0f 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -58,3 +58,51 @@ export function markLost(db: Db, loanId: string): void {
+ export function overdueLoans(db: Db, now = new Date()): Loan[] {
+   return db.loans.filter((l) => l.returnedAt === null && !l.lost && new Date(l.dueAt) < now);
+ }
++
++function activeLoan(db: Db, loanId: string): Loan {
++  const loan = db.loans.find((l) => l.id === loanId);
++  if (!loan) throw new Error(`loan ${loanId} not found`);
++  if (loan.returnedAt !== null || loan.lost) throw new Error(`loan ${loanId} は返却済み/紛失`);
++  return loan;
++}
++
++// 部員が延長を申請する。申請中は申請日と希望期限を loan に保持し、dueAt は変えない。
++export function requestExtension(
++  db: Db,
++  loanId: string,
++  memberId: string,
++  requestedDueAt: Date | string,
++  now = new Date(),
++): Loan {
++  const loan = activeLoan(db, loanId);
++  if (loan.memberId !== memberId) throw new Error(`loan ${loanId} は ${memberId} の貸出ではない`);
++  if (loan.extensionRequest) throw new Error(`loan ${loanId} は延長申請中`);
++  const wanted = new Date(requestedDueAt);
++  if (Number.isNaN(wanted.getTime())) throw new Error(`不正な期限: ${String(requestedDueAt)}`);
++  // 今の期限より後、かつ今日より後でなければ延長ではない
++  const floor = Math.max(new Date(loan.dueAt).getTime(), now.getTime());
++  if (wanted.getTime() <= floor) throw new Error(`希望期限 ${wanted.toISOString()} は現在の期限より後にしてください`);
++  loan.extensionRequest = {
++    requestedAt: now.toISOString(),
++    requestedDueAt: wanted.toISOString(),
++  };
++  return loan;
++}
++
++// 機材係が承認: 期限を希望期限に更新し、申請を消す。
++export function approveExtension(db: Db, loanId: string): Loan {
++  const loan = activeLoan(db, loanId);
++  const req = loan.extensionRequest;
++  if (!req) throw new Error(`loan ${loanId} に延長申請がない`);
++  loan.dueAt = req.requestedDueAt;
++  loan.extensionRequest = null;
++  return loan;
++}
++
++// 機材係が却下: 期限は今のまま、申請を消す。
++export function rejectExtension(db: Db, loanId: string): Loan {
++  const loan = activeLoan(db, loanId);
++  if (!loan.extensionRequest) throw new Error(`loan ${loanId} に延長申請がない`);
++  loan.extensionRequest = null;
++  return loan;
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..78ff287 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -20,6 +20,12 @@ export type Member = {
+   activeLoanCount: number; // lend / giveBack で更新する
+ };
+ 
++// 延長申請 (承認/却下されるまで保持)。既存データには無いので undefined も null 扱い
++export type ExtensionRequest = {
++  requestedAt: string; // ISO8601 (申請日)
++  requestedDueAt: string; // ISO8601 (希望する返却期限)
++};
++
+ export type Loan = {
+   id: string;
+   itemId: string;
+@@ -28,6 +34,7 @@ export type Loan = {
+   dueAt: string; // ISO8601
+   returnedAt: string | null;
+   lost: boolean;
++  extensionRequest?: ExtensionRequest | null;
+ };
+ 
+ export type Db = {

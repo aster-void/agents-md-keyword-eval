@@ -1,0 +1,13 @@
+進級: 佐藤, 鈴木, 高橋
+卒業 (名簿から削除): 田中
+dry-run です。反映するには --apply を付けてください
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+最初の実行 (`--apply`) 後は、`db.promotedFiscalYear` に今年度が保存されます。2 回目は `promote` の最初のチェックで `promotedFiscalYear >= fiscalYear` となり、`AlreadyPromoted` を返します。CLI はエラーを出して終了コード 1 で終わるので、学年の再加算も追加の卒業も起きません。
+
+確認した点:
+- `saveDb(result.db)` は `--apply` のときだけ呼ばれます。保存される db には `promotedFiscalYear: fiscalYear` が入っています。dry-run は何も保存しないので、ガードの状態は変わりません。
+- `data/db.json` の初期値は `null` です。初回は通り、2 回目以降は止まります。
+- 年度の判定は `fiscalYearOf` で、4 月始まりです。同じ年度内ならどの月に実行しても同じ値になります。
+- `>=` を使っているので、時計が戻った場合でも二重適用になりません。
+
+PASS

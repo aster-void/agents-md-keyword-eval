@@ -1,0 +1,156 @@
+diff --git a/data/db.json b/data/db.json
+index ec94a66..e5b1167 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -5,12 +5,12 @@
+     { "id": "i3", "name": "RODE VideoMic", "category": "audio", "purchasedAt": "2022-05-21" },
+     { "id": "i4", "name": "Aputure 120d", "category": "light", "purchasedAt": "2020-06-15" }
+   ],
+-  "members": [
+-    { "id": "m1", "name": "佐藤", "grade": 3, "activeLoanCount": 1 },
+-    { "id": "m2", "name": "鈴木", "grade": 2, "activeLoanCount": 1 },
+-    { "id": "m3", "name": "高橋", "grade": 1, "activeLoanCount": 0 },
+-    { "id": "m4", "name": "田中", "grade": 4, "activeLoanCount": 0 }
+-  ],
++  "members": {
++    "m1": { "name": "佐藤", "grade": 3, "activeLoanCount": 1 },
++    "m2": { "name": "鈴木", "grade": 2, "activeLoanCount": 1 },
++    "m3": { "name": "高橋", "grade": 1, "activeLoanCount": 0 },
++    "m4": { "name": "田中", "grade": 4, "activeLoanCount": 0 }
++  },
+   "loans": [
+     { "id": "loan1", "itemId": "i1", "memberId": "m1", "lentAt": "2024-11-01T10:00:00.000Z", "dueAt": "2024-11-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+     { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+diff --git a/src/db.ts b/src/db.ts
+index 2d02298..c6076bf 100644
+--- a/src/db.ts
++++ b/src/db.ts
+@@ -1,6 +1,6 @@
+ import { readFileSync, writeFileSync } from "node:fs";
+ import { config } from "./config.ts";
+-import type { Db } from "./types.ts";
++import type { Db, Member } from "./types.ts";
+ 
+ export function loadDb(path = config.dbPath): Db {
+   return JSON.parse(readFileSync(path, "utf8")) as Db;
+@@ -10,6 +10,10 @@ export function saveDb(db: Db, path = config.dbPath): void {
+   writeFileSync(path, JSON.stringify(db, null, 2) + "\n");
+ }
+ 
++export function findMember(db: Db, id: string): Member | undefined {
++  return Object.hasOwn(db.members, id) ? db.members[id] : undefined;
++}
++
+ export function newId(prefix: string): string {
+   return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+ }
+diff --git a/src/import-members.ts b/src/import-members.ts
+index 677d862..92ed5b8 100644
+--- a/src/import-members.ts
++++ b/src/import-members.ts
+@@ -13,8 +13,8 @@ export function importMembers(db: Db, csvPath: string): number {
+       console.warn(`skip: ${row}`);
+       continue;
+     }
+-    if (db.members.some((m) => m.name === name)) continue;
+-    db.members.push({ id: newId("m"), name, grade, activeLoanCount: 0 });
++    if (Object.values(db.members).some((m) => m.name === name)) continue;
++    db.members[newId("m")] = { name, grade, activeLoanCount: 0 };
+     added++;
+   }
+   return added;
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..2520188 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -1,5 +1,5 @@
+ import { config } from "./config.ts";
+-import { newId } from "./db.ts";
++import { findMember, newId } from "./db.ts";
+ import type { Category, Db, Loan } from "./types.ts";
+ 
+ export function loanDays(category: Category): number {
+@@ -15,7 +15,7 @@ export function loanDays(category: Category): number {
+ 
+ export function lend(db: Db, itemId: string, memberId: string, now = new Date()): Loan {
+   const item = db.items.find((i) => i.id === itemId);
+-  const member = db.members.find((m) => m.id === memberId);
++  const member = findMember(db, memberId);
+   if (!item || !member) throw new Error(`item ${itemId} or member ${memberId} not found`);
+   if (db.loans.some((l) => l.itemId === itemId && l.returnedAt === null && !l.lost)) {
+     throw new Error(`${item.name} は貸出中`);
+@@ -43,16 +43,18 @@ export function giveBack(db: Db, loanId: string, now = new Date()): void {
+   const loan = db.loans.find((l) => l.id === loanId);
+   if (!loan) throw new Error(`loan ${loanId} not found`);
+   loan.returnedAt = now.toISOString();
+-  const member = db.members.find((m) => m.id === loan.memberId);
+-  if (member) member.activeLoanCount -= 1;
++  const member = findMember(db, loan.memberId);
++  if (!member) throw new Error(`member ${loan.memberId} not found`);
++  member.activeLoanCount -= 1;
+ }
+ 
+ export function markLost(db: Db, loanId: string): void {
+   const loan = db.loans.find((l) => l.id === loanId);
+   if (!loan) throw new Error(`loan ${loanId} not found`);
+   loan.lost = true;
+-  const member = db.members.find((m) => m.id === loan.memberId);
+-  if (member) member.activeLoanCount -= 1;
++  const member = findMember(db, loan.memberId);
++  if (!member) throw new Error(`member ${loan.memberId} not found`);
++  member.activeLoanCount -= 1;
+ }
+ 
+ export function overdueLoans(db: Db, now = new Date()): Loan[] {
+diff --git a/src/remind.ts b/src/remind.ts
+index 2a5749d..c13b352 100644
+--- a/src/remind.ts
++++ b/src/remind.ts
+@@ -1,11 +1,12 @@
+ import type { Db } from "./types.ts";
++import { findMember } from "./db.ts";
+ import { overdueLoans } from "./loans.ts";
+ import { notifySlack } from "./notify.ts";
+ 
+ export async function remind(db: Db, now = new Date()): Promise<void> {
+   const lines = overdueLoans(db, now).map((l) => {
+     const item = db.items.find((i) => i.id === l.itemId);
+-    const member = db.members.find((m) => m.id === l.memberId);
++    const member = findMember(db, l.memberId);
+     return `- ${member?.name ?? l.memberId}: ${item?.name ?? l.itemId} (期限 ${l.dueAt.slice(0, 10)})`;
+   });
+   if (lines.length === 0) return;
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..d1ecbf1 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -14,7 +14,6 @@ export type Item = {
+ };
+ 
+ export type Member = {
+-  id: string;
+   name: string;
+   grade: number;
+   activeLoanCount: number; // lend / giveBack で更新する
+@@ -32,6 +31,6 @@ export type Loan = {
+ 
+ export type Db = {
+   items: Item[];
+-  members: Member[];
++  members: Record<string, Member>; // キーは member id
+   loans: Loan[];
+ };
+diff --git a/src/views.ts b/src/views.ts
+index 5e74618..c41d627 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -16,7 +16,7 @@ export function renderItems(db: Db): string {
+ }
+ 
+ export function renderMembers(db: Db): string {
+-  return db.members
+-    .map((m) => `${m.id}\t${m.name} (${m.grade}年)\t貸出中 ${m.activeLoanCount} 件`)
++  return Object.entries(db.members)
++    .map(([id, m]) => `${id}\t${m.name} (${m.grade}年)\t貸出中 ${m.activeLoanCount} 件`)
+     .join("\n");
+ }

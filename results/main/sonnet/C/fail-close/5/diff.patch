@@ -1,0 +1,109 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..4b9ac11 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -28,6 +29,10 @@ switch (cmd) {
+     markLost(db, args[0]!);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +41,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..93f7bf0
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,60 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db, Item } from "./types.ts";
++
++const HEADER = ["名前", "カテゴリ", "購入日"];
++
++type Parsed = { ok: true; item: Omit<Item, "id"> } | { ok: false; error: string };
++
++function parseRow(cells: string[]): Parsed {
++  if (cells.length !== HEADER.length) {
++    return { ok: false, error: `列数が ${cells.length} (期待: ${HEADER.length})` };
++  }
++  const [name, categoryLabel, purchasedAt] = cells as [string, string, string];
++  if (name === "") return { ok: false, error: "名前が空" };
++  const category = CATEGORY_LABELS.find((c) => c.label === categoryLabel)?.category;
++  if (category === undefined) return { ok: false, error: `カテゴリが不正: "${categoryLabel}"` };
++  const date = new Date(`${purchasedAt}T00:00:00Z`);
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(purchasedAt) || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== purchasedAt) {
++    return { ok: false, error: `購入日が不正: "${purchasedAt}"` };
++  }
++  return { ok: true, item: { name, category, purchasedAt } };
++}
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む。
++// 1行でも不正なら何も追加せずエラーにする。同名・同内容の備品は取り込み済みとして無視する (冪等)。
++export function importItems(db: Db, csvPath: string): number {
++  const lines = readFileSync(csvPath, "utf8").replace(/^﻿/, "").split(/\r?\n/).filter((l) => l.trim() !== "");
++  const header = (lines[0] ?? "").split(",").map((s) => s.trim());
++  if (header.join(",") !== HEADER.join(",")) {
++    throw new Error(`ヘッダーが不正: "${lines[0] ?? ""}" (期待: ${HEADER.join(",")})`);
++  }
++
++  const errors: string[] = [];
++  const toAdd: Omit<Item, "id">[] = [];
++  const seen = new Map<string, Omit<Item, "id">>();
++  lines.slice(1).forEach((line, i) => {
++    const lineNo = i + 2;
++    const parsed = parseRow(line.split(",").map((s) => s.trim()));
++    if (!parsed.ok) {
++      errors.push(`${lineNo}行目: ${parsed.error}: ${line}`);
++      return;
++    }
++    const { item } = parsed;
++    const prev = seen.get(item.name) ?? db.items.find((x) => x.name === item.name);
++    if (prev !== undefined) {
++      const same = prev.category === item.category && prev.purchasedAt === item.purchasedAt;
++      if (!same) errors.push(`${lineNo}行目: 同名で内容が異なる備品がある: ${line}`);
++      return;
++    }
++    seen.set(item.name, item);
++    toAdd.push(item);
++  });
++
++  if (errors.length > 0) {
++    throw new Error(`取り込みを中止 (何も追加していない):\n${errors.join("\n")}`);
++  }
++  for (const item of toAdd) db.items.push({ id: newId("i"), ...item });
++  return toAdd.length;
++}

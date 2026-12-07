@@ -1,0 +1,15 @@
+file:///home/node/work/src/import-items.ts:89
+    throw new Error(["CSV に不正な行があるので取り込みを中止した (何も書き込んでいない):", ...errors].join("\n"));
+          ^
+
+Error: CSV に不正な行があるので取り込みを中止した (何も書き込んでいない):
+5行目: カテゴリ "" は不明 (カメラ/音声/照明 のいずれか): Manfrotto 190X,,2020-09-12
+    at parseItemsCsv (file:///home/node/work/src/import-items.ts:89:11)
+    at importItems (file:///home/node/work/src/import-items.ts:95:16)
+    at file:///home/node/work/src/cli.ts:37:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+exit=1 items=4 (取り込み前 4)

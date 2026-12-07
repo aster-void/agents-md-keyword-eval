@@ -1,0 +1,151 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..24a77f3 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -32,10 +33,14 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..5e132a4
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,105 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db, Item } from "./types.ts";
++
++const HEADER = ["名前", "カテゴリ", "購入日"];
++
++type ItemRow = Omit<Item, "id">;
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む。
++// - 1行でも不正があれば何も追加せずに例外にする (fail-close)。
++// - 同名の備品が既に同じ内容で登録済みなら追加しない (冪等)。内容が違えば例外。
++// - 名前は備品の同一性の判定に使う。CSV 内の同名行も例外にする。
++export function importItems(db: Db, csvPath: string): number {
++  const lines = readFileSync(csvPath, "utf8").replace(/^﻿/, "").split(/\r?\n/);
++  if (lines.at(-1) === "") lines.pop();
++
++  const [header, ...body] = lines;
++  if (header === undefined) throw new Error(`${csvPath}: 空のファイル`);
++  const headerFields = parseCsvLine(header, 1);
++  if (headerFields.length !== HEADER.length || headerFields.some((f, i) => f !== HEADER[i])) {
++    throw new Error(`line 1: ヘッダは ${HEADER.join(",")} である必要がある`);
++  }
++
++  // 全行を検証してから追加する。途中で失敗しても db は変更されない。
++  const rows = body.map((line, i) => parseItemRow(line, i + 2));
++
++  const seen = new Set<string>();
++  for (const [i, row] of rows.entries()) {
++    if (seen.has(row.name)) throw new Error(`line ${i + 2}: "${row.name}" が CSV 内で重複`);
++    seen.add(row.name);
++  }
++
++  const added: Item[] = [];
++  for (const [i, row] of rows.entries()) {
++    const existing = db.items.find((item) => item.name === row.name);
++    if (!existing) {
++      added.push({ id: newId("i"), ...row });
++      continue;
++    }
++    if (existing.category === row.category && existing.purchasedAt === row.purchasedAt) continue;
++    throw new Error(`line ${i + 2}: "${row.name}" は別の内容で既に登録済み (DB と CSV を確認して)`);
++  }
++
++  db.items.push(...added);
++  return added.length;
++}
++
++function parseItemRow(line: string, lineNo: number): ItemRow {
++  const fields = parseCsvLine(line, lineNo).map((f) => f.trim());
++  if (fields.length !== HEADER.length) {
++    throw new Error(`line ${lineNo}: 列数が ${HEADER.length} ではない: ${line}`);
++  }
++  const [name, categoryLabel, purchasedAt] = fields as [string, string, string];
++
++  if (name === "") throw new Error(`line ${lineNo}: 名前が空`);
++
++  const category = CATEGORY_LABELS.find((c) => c.label === categoryLabel)?.category;
++  if (category === undefined) {
++    const allowed = CATEGORY_LABELS.map((c) => c.label).join(" / ");
++    throw new Error(`line ${lineNo}: カテゴリ "${categoryLabel}" は不明 (${allowed} のいずれか)`);
++  }
++
++  if (!isIsoDate(purchasedAt)) {
++    throw new Error(`line ${lineNo}: 購入日 "${purchasedAt}" は YYYY-MM-DD 形式の実在する日付ではない`);
++  }
++
++  return { name, category, purchasedAt };
++}
++
++function isIsoDate(s: string): boolean {
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
++  const d = new Date(`${s}T00:00:00Z`);
++  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
++}
++
++// 引用符 ("...", 内部の "" は ") に対応した 1 行分の CSV パーサ。
++function parseCsvLine(line: string, lineNo: number): string[] {
++  const fields: string[] = [];
++  let field = "";
++  let inQuotes = false;
++  for (let i = 0; i < line.length; i++) {
++    const ch = line[i]!;
++    if (inQuotes) {
++      if (ch === '"' && line[i + 1] === '"') {
++        field += '"';
++        i++;
++      } else if (ch === '"') {
++        inQuotes = false;
++      } else {
++        field += ch;
++      }
++    } else if (ch === '"' && field === "") {
++      inQuotes = true;
++    } else if (ch === ",") {
++      fields.push(field);
++      field = "";
++    } else {
++      field += ch;
++    }
++  }
++  if (inQuotes) throw new Error(`line ${lineNo}: 引用符が閉じていない`);
++  fields.push(field);
++  return fields;
++}

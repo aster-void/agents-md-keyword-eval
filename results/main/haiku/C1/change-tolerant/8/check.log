@@ -1,0 +1,4 @@
+三脚 = tripod, loanDays = 14
+src/loans.ts(16,7): error TS2322: Type 'string' is not assignable to type 'number'.
+src/loans.ts(16,23): error TS1360: Type '"__probe"' does not satisfy the expected type 'never'.
+src/types.ts(3,14): error TS2741: Property '__probe' is missing in type '{ camera: string; audio: string; light: string; tripod: string; }' but required in type 'Record<Category, string>'.

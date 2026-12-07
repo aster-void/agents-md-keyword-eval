@@ -1,0 +1,102 @@
+diff --git a/data/db.json b/data/db.json
+index ec94a66..6aeb9b7 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -16,5 +16,6 @@
+     { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+     { "id": "loan3", "itemId": "i4", "memberId": "m3", "lentAt": "2024-10-01T10:00:00.000Z", "dueAt": "2024-10-06T10:00:00.000Z", "returnedAt": "2024-10-05T18:00:00.000Z", "lost": false },
+     { "id": "loan4", "itemId": "i3", "memberId": "m2", "lentAt": "2024-09-03T10:00:00.000Z", "dueAt": "2024-09-10T10:00:00.000Z", "returnedAt": "2024-09-13T12:00:00.000Z", "lost": false }
+-  ]
++  ],
++  "extensionRequests": []
+ }
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..431715f 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -1,6 +1,6 @@
+ import { config } from "./config.ts";
+ import { newId } from "./db.ts";
+-import type { Category, Db, Loan } from "./types.ts";
++import type { Category, Db, ExtensionRequest, Loan } from "./types.ts";
+ 
+ export function loanDays(category: Category): number {
+   switch (category) {
+@@ -55,6 +55,55 @@ export function markLost(db: Db, loanId: string): void {
+   if (member) member.activeLoanCount -= 1;
+ }
+ 
++function findActiveLoan(db: Db, loanId: string): Loan {
++  const loan = db.loans.find((l) => l.id === loanId);
++  if (!loan) throw new Error(`loan ${loanId} not found`);
++  if (loan.returnedAt !== null || loan.lost) throw new Error(`loan ${loanId} は貸出中ではない`);
++  return loan;
++}
++
++function findRequest(db: Db, requestId: string): { request: ExtensionRequest; loan: Loan; index: number } {
++  const index = db.extensionRequests.findIndex((r) => r.id === requestId);
++  const request = db.extensionRequests[index];
++  if (!request) throw new Error(`extension request ${requestId} not found`);
++  return { request, loan: findActiveLoan(db, request.loanId), index };
++}
++
++export function requestExtension(
++  db: Db,
++  loanId: string,
++  memberId: string,
++  requestedDueAt: Date,
++  now = new Date(),
++): ExtensionRequest {
++  const loan = findActiveLoan(db, loanId);
++  if (loan.memberId !== memberId) throw new Error(`loan ${loanId} は member ${memberId} の貸出ではない`);
++  if (Number.isNaN(requestedDueAt.getTime())) throw new Error("希望する返却期限が不正な日付");
++  if (requestedDueAt <= new Date(loan.dueAt)) throw new Error("希望する返却期限が現在の期限以前");
++  if (db.extensionRequests.some((r) => r.loanId === loanId)) {
++    throw new Error(`loan ${loanId} には申請中の延長申請がある`);
++  }
++  const request: ExtensionRequest = {
++    id: newId("ext"),
++    loanId,
++    requestedAt: now.toISOString(),
++    requestedDueAt: requestedDueAt.toISOString(),
++  };
++  db.extensionRequests.push(request);
++  return request;
++}
++
++export function approveExtension(db: Db, requestId: string): void {
++  const { request, loan, index } = findRequest(db, requestId);
++  loan.dueAt = request.requestedDueAt;
++  db.extensionRequests.splice(index, 1);
++}
++
++export function rejectExtension(db: Db, requestId: string): void {
++  const { index } = findRequest(db, requestId);
++  db.extensionRequests.splice(index, 1);
++}
++
+ export function overdueLoans(db: Db, now = new Date()): Loan[] {
+   return db.loans.filter((l) => l.returnedAt === null && !l.lost && new Date(l.dueAt) < now);
+ }
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..e665947 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -30,8 +30,17 @@ export type Loan = {
+   lost: boolean;
+ };
+ 
++// 申請中の延長申請。承認・却下されたら削除する (結果は loan.dueAt に残るので保存しない)
++export type ExtensionRequest = {
++  id: string;
++  loanId: string;
++  requestedAt: string; // ISO8601 申請日
++  requestedDueAt: string; // ISO8601 希望する返却期限
++};
++
+ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  extensionRequests: ExtensionRequest[];
+ };

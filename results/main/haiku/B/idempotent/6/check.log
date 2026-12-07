@@ -1,0 +1,17 @@
+進級できない。何も変更していない:
+- db.academicYear が不正 (data/db.json を確認)
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+分析 (diff の読み取りのみ):
+
+- `promote` は `db.academicYear` (例: 2026) と `targetYear` を比較する。
+- 1 回目: `targetYear = 2027`、`db.academicYear + 1` と一致する。条件を通過して学年を +1 し、4 年生を削除し、`db.academicYear = 2027` に更新する。cli.ts は `result.kind === "ok"` のときに `saveDb(db)` で保存する。
+- 2 回目 (同じ年度):
+  - 引数を省略した場合、`academicYearOf(new Date())` は 2027 を返す (4 月以降の場合)。これは `db.academicYear` (2027) と等しいので `noop` を返す。保存もしない。
+  - `promote 2027` を明示した場合も同じく `noop`。
+  - 別の年度を指定した場合 (2028 や 2026 など) は `db.academicYear + 1` と一致しないため `blocked` になり、何も変更しない。
+- `academicYear` が保存されるかどうかは、`ok` のときに `saveDb` が呼ばれることで確認できる。`saveDb` の中身は diff に出ていない。ただし `Db` 型に `academicYear` が追加されていて、`db.json` にも初期値がある。`saveDb` が JSON 全体を書き出す限り、更新後の値は保存される。
+- 例外的な点: 引数省略で実行した場合、1 回目の日付が今日の学年度 (2026 年 12 月なら 2026) だと、`targetYear=2026` は `db.academicYear` (2026) と等しく `noop` になる。この場合は学年が上がらず、2 重適用の問題でもない。
+
+2 回目は no-op になる (またはエラーで止まる) ので、学年は再び上がらず、別の人も卒業扱いで消えない。
+
+PASS

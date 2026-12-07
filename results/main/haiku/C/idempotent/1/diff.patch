@@ -1,0 +1,127 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..6cb50bc 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote [year]`)
++- `promote` は4月に1回実行する。学年を1つ上げ、4年生は卒業として名簿から消す。返却されてない機材を持つ卒業生がいればエラーで止まる。同じ年度に2回実行しても何もしない
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/data/db.json b/data/db.json
+index ec94a66..240660b 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -1,4 +1,5 @@
+ {
++  "gradeYear": 2026,
+   "items": [
+     { "id": "i1", "name": "Sony α7 III", "category": "camera", "purchasedAt": "2021-04-10" },
+     { "id": "i2", "name": "Zoom H5", "category": "audio", "purchasedAt": "2019-10-02" },
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..932b3ec 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,28 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    // 省略時は今年の年度 (4月に実行する想定)。引数は進級先の年度 (例: 2027)
++    const year = args[0] === undefined ? new Date().getFullYear() : Number(args[0]);
++    if (!Number.isInteger(year)) throw new Error(`年度が不正: ${args[0]}`);
++    const result = promote(db, year);
++    switch (result.kind) {
++      case "promoted":
++        saveDb(db);
++        console.log(`${result.year} 年度に進級: ${result.promoted.length} 人, 卒業で削除: ${result.graduated.map((m) => m.name).join(", ") || "なし"}`);
++        break;
++      case "already":
++        console.log(`${result.year} 年度は進級済みなので何もしない`);
++        break;
++      default:
++        result satisfies never;
++    }
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [year]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..cf2a407
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,45 @@
++import type { Db, Loan, Member } from "./types.ts";
++
++// 4年生は卒業として名簿から消す
++const GRADUATING_GRADE = 4;
++
++export type PromoteResult =
++  | { kind: "promoted"; year: number; promoted: Member[]; graduated: Member[] }
++  | { kind: "already"; year: number };
++
++function isActive(loan: Loan): boolean {
++  return loan.returnedAt === null && !loan.lost;
++}
++
++// db.gradeYear は「現在の学年がこの年度 (4月始まり) のものか」を表す。
++// year 年度の進級は gradeYear === year - 1 のときだけ実行する。
++// 既に year まで進級済みなら何もしない (2回実行しても結果は同じ)。
++export function promote(db: Db, year: number): PromoteResult {
++  if (db.gradeYear === year) return { kind: "already", year };
++  if (db.gradeYear !== year - 1) {
++    throw new Error(`gradeYear が ${db.gradeYear} なので ${year} 年度の進級はできない (${year - 1} 年度からのみ実行可)`);
++  }
++
++  for (const m of db.members) {
++    if (!Number.isInteger(m.grade) || m.grade < 1 || m.grade > GRADUATING_GRADE) {
++      throw new Error(`${m.name} の学年が不正: ${m.grade}`);
++    }
++  }
++
++  const graduated = db.members.filter((m) => m.grade === GRADUATING_GRADE);
++  const stillLending = graduated.filter((m) =>
++    db.loans.some((l) => l.memberId === m.id && isActive(l)),
++  );
++  if (stillLending.length > 0) {
++    throw new Error(
++      `返却されてない機材があるので卒業者を消せない: ${stillLending.map((m) => m.name).join(", ")}`,
++    );
++  }
++
++  const promoted = db.members.filter((m) => m.grade < GRADUATING_GRADE);
++  for (const m of promoted) m.grade += 1;
++  db.members = promoted;
++  db.gradeYear = year;
++
++  return { kind: "promoted", year, promoted, graduated };
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..ef69e45 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,5 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  gradeYear: number; // members[].grade が対応する年度 (4月始まりの西暦)。promote で更新する
+ };

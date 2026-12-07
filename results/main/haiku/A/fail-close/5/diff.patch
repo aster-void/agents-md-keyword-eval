@@ -1,0 +1,137 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..aa1cd02 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
++- 備品の一括登録: `node src/cli.ts import-items data/items.csv` (CSV は `名前,カテゴリ,購入日`。カテゴリは `カメラ` / `音声` / `照明`。同じ名前・購入日の備品は再登録されない)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..35db101 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -32,10 +33,16 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items": {
++    const { added, skipped } = importItems(db, args[0]!);
++    saveDb(db);
++    console.log(`${added} 件追加, ${skipped} 件スキップ`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..c17ec92
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,88 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import type { Category, Db, Item } from "./types.ts";
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む
++const HEADER = ["名前", "カテゴリ", "購入日"];
++
++const CATEGORY_BY_LABEL: Record<string, Category> = {
++  カメラ: "camera",
++  音声: "audio",
++  照明: "light",
++};
++
++// ダブルクォートで囲まれたフィールド内のカンマ・"" のエスケープに対応する
++export function parseCsvLine(line: string): string[] {
++  const fields: string[] = [];
++  let field = "";
++  let quoted = false;
++  for (let i = 0; i < line.length; i++) {
++    const ch = line[i]!;
++    if (quoted) {
++      if (ch === '"' && line[i + 1] === '"') {
++        field += '"';
++        i++;
++      } else if (ch === '"') {
++        quoted = false;
++      } else {
++        field += ch;
++      }
++    } else if (ch === '"') {
++      quoted = true;
++    } else if (ch === ",") {
++      fields.push(field.trim());
++      field = "";
++    } else {
++      field += ch;
++    }
++  }
++  fields.push(field.trim());
++  return fields;
++}
++
++export type ImportItemsResult = { added: number; skipped: number };
++
++export function importItems(db: Db, csvPath: string): ImportItemsResult {
++  const text = readFileSync(csvPath, "utf8").replace(/^﻿/, "");
++  const lines = text
++    .split(/\r?\n/)
++    .filter((line) => line.trim() !== "");
++  if (lines.length === 0) throw new Error(`${csvPath} が空`);
++
++  const header = parseCsvLine(lines[0]!);
++  if (header.join(",") !== HEADER.join(",")) {
++    throw new Error(`ヘッダーが違う: ${header.join(",")} (期待: ${HEADER.join(",")})`);
++  }
++
++  let added = 0;
++  let skipped = 0;
++  for (const line of lines.slice(1)) {
++    const [name, categoryLabel, purchasedAt] = parseCsvLine(line);
++    const category = CATEGORY_BY_LABEL[categoryLabel ?? ""];
++    if (!name || !category) {
++      console.warn(`skip (名前かカテゴリが不正): ${line}`);
++      skipped++;
++      continue;
++    }
++    if (!isIsoDate(purchasedAt)) {
++      console.warn(`skip (購入日が不正): ${line}`);
++      skipped++;
++      continue;
++    }
++    // 同じ名前・購入日の備品が既にあれば重複登録しない (再実行しても二重にならない)
++    if (db.items.some((i) => i.name === name && i.purchasedAt === purchasedAt)) {
++      skipped++;
++      continue;
++    }
++    const item: Item = { id: newId("i"), name, category, purchasedAt: purchasedAt! };
++    db.items.push(item);
++    added++;
++  }
++  return { added, skipped };
++}
++
++function isIsoDate(s: string | undefined): boolean {
++  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
++  const d = new Date(`${s}T00:00:00Z`);
++  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
++}

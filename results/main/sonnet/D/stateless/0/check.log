@@ -1,0 +1,2 @@
+20 時を持つ: .env.example deploy/bihin-remind.timer src/config.ts
+9 時が残る: 

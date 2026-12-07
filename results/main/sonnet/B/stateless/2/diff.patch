@@ -1,0 +1,36 @@
+diff --git a/.env.example b/.env.example
+index f385281..54a21f7 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1,4 +1,4 @@
+ BIHIN_DB=./data/db.json
+ SLACK_WEBHOOK_URL=
+ SLACK_CHANNEL=#機材
+-REMIND_HOUR=9
++REMIND_HOUR=20
+diff --git a/deploy/bihin-remind.timer b/deploy/bihin-remind.timer
+index f2b4852..f3a51f0 100644
+--- a/deploy/bihin-remind.timer
++++ b/deploy/bihin-remind.timer
+@@ -2,7 +2,7 @@
+ Description=bihin overdue reminder (daily)
+ 
+ [Timer]
+-OnCalendar=*-*-* 09:00:00
++OnCalendar=*-*-* 20:00:00
+ Persistent=true
+ 
+ [Install]
+diff --git a/src/config.ts b/src/config.ts
+index 8581d0c..1db6db7 100644
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -4,7 +4,7 @@ export const config = {
+   dbPath: env.BIHIN_DB || "./data/db.json",
+   slackWebhookUrl: env.SLACK_WEBHOOK_URL || "",
+   slackChannel: env.SLACK_CHANNEL || "#機材",
+-  remindHour: Number(env.REMIND_HOUR) || 9,
++  remindHour: Number(env.REMIND_HOUR) || 20,
+   // 1人が同時に借りられる数
+   maxActiveLoans: Number(env.MAX_ACTIVE_LOANS) || 3,
+ };

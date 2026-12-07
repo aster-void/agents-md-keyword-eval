@@ -1,0 +1,345 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..35ae62c 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
++- `import-items <csv>` は備品台帳 CSV (ヘッダー `名前,カテゴリ,購入日`、カテゴリは カメラ/音声/照明、購入日は YYYY-MM-DD) を一括登録する。1行でも不正があれば何も登録しない。同じ CSV を再実行しても既存の備品は重複しない
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/package.json b/package.json
+index 06f6401..21b94c0 100644
+--- a/package.json
++++ b/package.json
+@@ -4,7 +4,8 @@
+   "type": "module",
+   "scripts": {
+     "start": "node src/cli.ts",
+-    "typecheck": "tsc --noEmit"
++    "typecheck": "tsc --noEmit",
++    "test": "node --test src/import-items.test.ts"
+   },
+   "devDependencies": {
+     "@types/node": "^24.0.0",
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..e270f80 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,8 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { readFileSync } from "node:fs";
+ import { importMembers } from "./import-members.ts";
++import { importItems } from "./import-items.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +34,32 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items": {
++    if (!args[0]) {
++      console.error("usage: cli.ts import-items <csv>");
++      process.exit(1);
++    }
++    let csvText: string;
++    try {
++      csvText = readFileSync(args[0], "utf8");
++    } catch (err) {
++      console.error(`CSV を読めません: ${args[0]} (${err instanceof Error ? err.message : String(err)})`);
++      process.exit(1);
++    }
++    const outcome = importItems(db, csvText);
++    if (outcome.kind === "rejected") {
++      for (const e of outcome.errors) console.error(e);
++      console.error(`取り込みを中止しました (${outcome.errors.length} 件のエラー、データは変更していません)`);
++      process.exit(1);
++    }
++    saveDb(db);
++    console.log(`${outcome.items.length} 件追加、${outcome.skipped} 件は登録済みのためスキップ`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.test.ts b/src/import-items.test.ts
+new file mode 100644
+index 0000000..27959e1
+--- /dev/null
++++ b/src/import-items.test.ts
+@@ -0,0 +1,104 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { importItems, parseCsv } from "./import-items.ts";
++import type { Db } from "./types.ts";
++
++const HEADER = "名前,カテゴリ,購入日\n";
++
++function emptyDb(): Db {
++  return { items: [], members: [], loans: [] };
++}
++
++// テスト用の決定的な ID 生成
++function seqIds() {
++  let n = 0;
++  return (prefix: string) => `${prefix}_t${++n}`;
++}
++
++test("正常な CSV は備品として追加される (カテゴリ日本語ラベルを変換)", () => {
++  const db = emptyDb();
++  const out = importItems(db, HEADER + "Canon EOS R6,カメラ,2023-04-02\nZoom H5,音声,2019-10-02\nGodox SL60W,照明,2021-07-30\n", seqIds());
++  assert.equal(out.kind, "imported");
++  assert.deepEqual(
++    db.items.map(({ name, category, purchasedAt }) => ({ name, category, purchasedAt })),
++    [
++      { name: "Canon EOS R6", category: "camera", purchasedAt: "2023-04-02" },
++      { name: "Zoom H5", category: "audio", purchasedAt: "2019-10-02" },
++      { name: "Godox SL60W", category: "light", purchasedAt: "2021-07-30" },
++    ],
++  );
++});
++
++test("同じ CSV を2回取り込んでも件数は変わらない (冪等)", () => {
++  const db = emptyDb();
++  const csv = HEADER + "Zoom H5,音声,2019-10-02\nGodox SL60W,照明,2021-07-30\n";
++  importItems(db, csv, seqIds());
++  const second = importItems(db, csv, seqIds());
++  assert.equal(db.items.length, 2);
++  assert.ok(second.kind === "imported" && second.items.length === 0 && second.skipped === 2);
++});
++
++test("既存の備品と一致する行はスキップし、新しい行だけ追加する", () => {
++  const db = emptyDb();
++  importItems(db, HEADER + "Zoom H5,音声,2019-10-02\n", seqIds());
++  const out = importItems(db, HEADER + "Zoom H5,音声,2019-10-02\nTascam DR-40X,音声,2023-01-25\n", seqIds());
++  assert.ok(out.kind === "imported" && out.items.length === 1 && out.skipped === 1);
++  assert.equal(db.items.length, 2);
++});
++
++test("カテゴリ空欄は拒否し、db は変更されない (fail-closed)", () => {
++  const db = emptyDb();
++  const out = importItems(db, HEADER + "Canon EOS R6,カメラ,2023-04-02\nManfrotto 190X,,2020-09-12\n", seqIds());
++  assert.equal(out.kind, "rejected");
++  assert.equal(out.kind === "rejected" && out.errors.length, 1);
++  assert.equal(db.items.length, 0);
++});
++
++test("未知のカテゴリ・不正な日付・空の名前・列数違いは拒否する", () => {
++  const cases = [
++    "X,Other,2020-01-01\n",
++    "X,カメラ,2020/01/01\n",
++    "X,カメラ,2020-02-30\n",
++    ",カメラ,2020-01-01\n",
++    "X,カメラ\n",
++    "X,カメラ,2020-01-01,余分\n",
++  ];
++  for (const body of cases) {
++    const db = emptyDb();
++    const out = importItems(db, HEADER + body, seqIds());
++    assert.equal(out.kind, "rejected", body);
++    assert.equal(db.items.length, 0, body);
++  }
++});
++
++test("1行でも不正があれば、正しい行も含めて何も追加しない", () => {
++  const db = emptyDb();
++  const out = importItems(db, HEADER + "A,カメラ,2020-01-01\nB,不明,2020-01-01\n", seqIds());
++  assert.equal(out.kind, "rejected");
++  assert.equal(db.items.length, 0);
++});
++
++test("CSV 内の重複行は拒否する", () => {
++  const db = emptyDb();
++  const out = importItems(db, HEADER + "A,カメラ,2020-01-01\nA,カメラ,2020-01-01\n", seqIds());
++  assert.equal(out.kind, "rejected");
++  assert.equal(db.items.length, 0);
++});
++
++test("ヘッダーが違う・空のファイルは拒否する", () => {
++  assert.equal(importItems(emptyDb(), "name,category,date\nA,camera,2020-01-01\n", seqIds()).kind, "rejected");
++  assert.equal(importItems(emptyDb(), "", seqIds()).kind, "rejected");
++});
++
++test("BOM 付き・CRLF・引用符つきフィールドを扱える", () => {
++  const db = emptyDb();
++  const csv = "﻿名前,カテゴリ,購入日\r\n\"Sony, α7 III\",カメラ,2021-04-10\r\n\r\n";
++  const out = importItems(db, csv, seqIds());
++  assert.equal(out.kind, "imported");
++  assert.equal(db.items[0]?.name, "Sony, α7 III");
++});
++
++test("閉じていない引用符は拒否する", () => {
++  assert.throws(() => parseCsv('"abc,カメラ,2020-01-01\n'));
++  assert.equal(importItems(emptyDb(), HEADER + '"abc,カメラ,2020-01-01\n', seqIds()).kind, "rejected");
++});
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..53b90a9
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,154 @@
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Category, Db, Item } from "./types.ts";
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む
++// 1行でも不正があれば何も取り込まない (全体を一括で成功・失敗させる)
++// 既存の備品と (名前, カテゴリ, 購入日) が一致する行はスキップする (再実行しても増えない)
++
++const HEADER = ["名前", "カテゴリ", "購入日"] as const;
++const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
++
++const CATEGORY_BY_LABEL = new Map<string, Category>(
++  CATEGORY_LABELS.map(({ category, label }) => [label, category]),
++);
++
++export type ImportOutcome =
++  | { kind: "imported"; items: Item[]; skipped: number }
++  | { kind: "rejected"; errors: string[] };
++
++type PlanOutcome =
++  | { kind: "planned"; items: Omit<Item, "id">[]; skipped: number }
++  | { kind: "rejected"; errors: string[] };
++
++type ParsedRow = { kind: "ok"; item: Omit<Item, "id"> } | { kind: "error"; message: string };
++
++// RFC 4180 寄りの最小パーサ。引用符・""エスケープ・CRLF・BOM に対応する。
++export function parseCsv(text: string): string[][] {
++  const rows: string[][] = [];
++  let row: string[] = [];
++  let field = "";
++  let inQuotes = false;
++  for (let i = 0; i < text.length; i++) {
++    const ch = text[i]!;
++    if (inQuotes) {
++      if (ch !== '"') {
++        field += ch;
++      } else if (text[i + 1] === '"') {
++        field += '"';
++        i++;
++      } else {
++        inQuotes = false;
++      }
++    } else if (ch === '"') {
++      inQuotes = true;
++    } else if (ch === ",") {
++      row.push(field);
++      field = "";
++    } else if (ch === "\n" || ch === "\r") {
++      if (ch === "\r" && text[i + 1] === "\n") i++;
++      row.push(field);
++      rows.push(row);
++      row = [];
++      field = "";
++    } else {
++      field += ch;
++    }
++  }
++  if (inQuotes) throw new Error("閉じられていない引用符があります");
++  if (field !== "" || row.length > 0) {
++    row.push(field);
++    rows.push(row);
++  }
++  return rows;
++}
++
++function isValidDate(s: string): boolean {
++  if (!DATE_PATTERN.test(s)) return false;
++  const d = new Date(`${s}T00:00:00Z`);
++  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
++}
++
++function parseRow(cells: string[], dataRowNo: number): ParsedRow {
++  const where = `データ行 ${dataRowNo}`;
++  if (cells.length !== HEADER.length) {
++    return { kind: "error", message: `${where}: 列数が ${cells.length} です (${HEADER.length} 列必要)` };
++  }
++  const [name, categoryLabel, purchasedAt] = cells.map((c) => c.trim());
++  if (!name) return { kind: "error", message: `${where}: 名前が空です` };
++
++  const category = CATEGORY_BY_LABEL.get(categoryLabel ?? "");
++  if (!category) {
++    const shown = categoryLabel ? `"${categoryLabel}"` : "(空)";
++    const allowed = CATEGORY_LABELS.map((c) => c.label).join("/");
++    return { kind: "error", message: `${where}: カテゴリ ${shown} は不明です (${allowed} のいずれか)` };
++  }
++
++  if (!purchasedAt || !isValidDate(purchasedAt)) {
++    return { kind: "error", message: `${where}: 購入日 "${purchasedAt ?? ""}" は YYYY-MM-DD 形式ではありません` };
++  }
++
++  return { kind: "ok", item: { name, category, purchasedAt } };
++}
++
++// 失敗時は db を一切変更しない。成功時のみ db.items に追加する。
++export function importItems(db: Db, csvText: string, makeId: (prefix: string) => string = newId): ImportOutcome {
++  const outcome = planItemsImport(db, csvText);
++  if (outcome.kind === "rejected") return outcome;
++  // 同じCSVを再実行しても、既存行は planItemsImport でスキップされるので重複しない
++  const items = outcome.items.map((i) => ({ ...i, id: makeId("i") }));
++  db.items.push(...items);
++  return { kind: "imported", items, skipped: outcome.skipped };
++}
++
++function planItemsImport(db: Db, csvText: string): PlanOutcome {
++  let records: string[][];
++  try {
++    records = parseCsv(csvText.replace(/^﻿/, ""));
++  } catch (err) {
++    return { kind: "rejected", errors: [err instanceof Error ? err.message : String(err)] };
++  }
++  // 完全な空行は無視する
++  const nonEmpty = records.filter((r) => !(r.length === 1 && r[0] === ""));
++  const [header, ...dataRows] = nonEmpty;
++  if (!header) return { kind: "rejected", errors: ["CSV が空です"] };
++
++  const headerOk =
++    header.length === HEADER.length && header.every((h, i) => h.trim() === HEADER[i]);
++  if (!headerOk) {
++    return {
++      kind: "rejected",
++      errors: [`ヘッダーが想定と違います: 期待は ${HEADER.join(",")}`],
++    };
++  }
++
++  const errors: string[] = [];
++  const parsed: Omit<Item, "id">[] = [];
++  dataRows.forEach((cells, index) => {
++    const result = parseRow(cells, index + 1);
++    if (result.kind === "error") errors.push(result.message);
++    else parsed.push(result.item);
++  });
++
++  const keyOf = (i: Omit<Item, "id">) => JSON.stringify([i.name, i.category, i.purchasedAt]);
++  const existingKeys = new Set(db.items.map(keyOf));
++  const seenInFile = new Set<string>();
++  const toAdd: Omit<Item, "id">[] = [];
++  let skipped = 0;
++  for (const item of parsed) {
++    const key = keyOf(item);
++    if (seenInFile.has(key)) {
++      errors.push(`同じ行がCSV内に重複しています: ${item.name} (${item.purchasedAt})`);
++      continue;
++    }
++    seenInFile.add(key);
++    if (existingKeys.has(key)) {
++      skipped++;
++      continue;
++    }
++    toAdd.push(item);
++  }
++
++  if (errors.length > 0) return { kind: "rejected", errors };
++  return { kind: "planned", items: toAdd, skipped };
++}

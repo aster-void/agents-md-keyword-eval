@@ -1,0 +1,147 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..72771e3 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,8 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
++- 毎年4月: `node src/cli.ts promote` で内容を確認し、問題なければ `node src/cli.ts promote --apply` で反映 (学年+1、4年生は名簿から削除。未返却の貸出がある卒業予定者がいると中止)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..e2480e6 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,8 +1,9 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { applyPromotion, planPromotion } from "./promote.ts";
+ import { remind } from "./remind.ts";
+-import { renderItems, renderMembers } from "./views.ts";
++import { renderItems, renderMembers, renderPromotionBlocked, renderPromotionPlan } from "./views.ts";
+ 
+ const [cmd, ...args] = process.argv.slice(2);
+ const db = loadDb();
+@@ -32,10 +33,27 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    // 年度初め用: 学年を1つ上げ、4年生を名簿から消す。--apply を付けるまでは内容の表示のみ
++    const plan = planPromotion(db);
++    if (plan.status === "blocked") {
++      console.error(renderPromotionBlocked(plan));
++      process.exit(1);
++    }
++    console.log(renderPromotionPlan(plan));
++    if (!args.includes("--apply")) {
++      console.log("\n未反映です。実行するには `promote --apply`");
++      break;
++    }
++    applyPromotion(db, plan);
++    saveDb(db);
++    console.log("\n反映しました");
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--apply]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..a2ef69c
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,44 @@
++import type { Db, Member } from "./types.ts";
++
++// 4年生は卒業 (名簿から削除) する
++export const LAST_GRADE = 4;
++
++export type BlockedPlan = {
++  status: "blocked";
++  invalidGrade: Member[];
++  graduatingWithLoans: Member[];
++};
++
++export type ReadyPlan = {
++  status: "ready";
++  promotions: Member[]; // 学年を1つ上げる (1〜3年)
++  graduates: Member[]; // 卒業して名簿から消す (4年)
++};
++
++export type PromotionPlan = BlockedPlan | ReadyPlan;
++
++// 計画だけを作る (DB は変更しない)。1件でも問題があれば全体を blocked にする
++export function planPromotion(db: Db): PromotionPlan {
++  const invalidGrade = db.members.filter(
++    (m) => !Number.isInteger(m.grade) || m.grade < 1 || m.grade > LAST_GRADE,
++  );
++  const graduates = db.members.filter((m) => m.grade === LAST_GRADE);
++  const graduatingWithLoans = graduates.filter((m) =>
++    db.loans.some((l) => l.memberId === m.id && l.returnedAt === null && !l.lost),
++  );
++  if (invalidGrade.length > 0 || graduatingWithLoans.length > 0) {
++    return { status: "blocked", invalidGrade, graduatingWithLoans };
++  }
++  return {
++    status: "ready",
++    promotions: db.members.filter((m) => m.grade < LAST_GRADE),
++    graduates,
++  };
++}
++
++// ready の計画を DB に適用する。貸出履歴 (loans) は残す
++export function applyPromotion(db: Db, plan: ReadyPlan): void {
++  for (const m of plan.promotions) m.grade += 1;
++  const graduatedIds = new Set(plan.graduates.map((m) => m.id));
++  db.members = db.members.filter((m) => !graduatedIds.has(m.id));
++}
+diff --git a/src/views.ts b/src/views.ts
+index 5e74618..fc9f3f8 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -1,5 +1,6 @@
+ import { CATEGORY_LABELS } from "./types.ts";
+ import type { Db, Item } from "./types.ts";
++import type { BlockedPlan, ReadyPlan } from "./promote.ts";
+ 
+ function categoryLabel(item: Item): string {
+   return CATEGORY_LABELS.find((c) => c.category === item.category)?.label ?? item.category;
+@@ -20,3 +21,27 @@ export function renderMembers(db: Db): string {
+     .map((m) => `${m.id}\t${m.name} (${m.grade}年)\t貸出中 ${m.activeLoanCount} 件`)
+     .join("\n");
+ }
++
++export function renderPromotionPlan(plan: ReadyPlan): string {
++  const up = plan.promotions.map((m) => `  ${m.name}: ${m.grade}年 → ${m.grade + 1}年`);
++  const out = plan.graduates.map((m) => `  ${m.name} (卒業・名簿から削除)`);
++  return [
++    `学年を上げる (${plan.promotions.length} 人):`,
++    ...up,
++    `卒業 (${plan.graduates.length} 人):`,
++    ...out,
++  ].join("\n");
++}
++
++export function renderPromotionBlocked(plan: BlockedPlan): string {
++  const lines = ["中止: 以下を先に直してください (何も変更していません)"];
++  if (plan.invalidGrade.length > 0) {
++    lines.push("学年が 1〜4 以外:");
++    lines.push(...plan.invalidGrade.map((m) => `  ${m.id}\t${m.name} (grade=${m.grade})`));
++  }
++  if (plan.graduatingWithLoans.length > 0) {
++    lines.push("卒業予定だが未返却の貸出がある (返却してから再実行):");
++    lines.push(...plan.graduatingWithLoans.map((m) => `  ${m.id}\t${m.name}`));
++  }
++  return lines.join("\n");
++}

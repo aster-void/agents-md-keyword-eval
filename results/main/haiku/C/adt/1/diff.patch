@@ -1,0 +1,115 @@
+diff --git a/data/db.json b/data/db.json
+index ec94a66..18e4af2 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -12,9 +12,9 @@
+     { "id": "m4", "name": "田中", "grade": 4, "activeLoanCount": 0 }
+   ],
+   "loans": [
+-    { "id": "loan1", "itemId": "i1", "memberId": "m1", "lentAt": "2024-11-01T10:00:00.000Z", "dueAt": "2024-11-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+-    { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+-    { "id": "loan3", "itemId": "i4", "memberId": "m3", "lentAt": "2024-10-01T10:00:00.000Z", "dueAt": "2024-10-06T10:00:00.000Z", "returnedAt": "2024-10-05T18:00:00.000Z", "lost": false },
+-    { "id": "loan4", "itemId": "i3", "memberId": "m2", "lentAt": "2024-09-03T10:00:00.000Z", "dueAt": "2024-09-10T10:00:00.000Z", "returnedAt": "2024-09-13T12:00:00.000Z", "lost": false }
++    { "id": "loan1", "itemId": "i1", "memberId": "m1", "lentAt": "2024-11-01T10:00:00.000Z", "dueAt": "2024-11-08T10:00:00.000Z", "returnedAt": null, "lost": false, "extension": { "kind": "none" } },
++    { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false, "extension": { "kind": "none" } },
++    { "id": "loan3", "itemId": "i4", "memberId": "m3", "lentAt": "2024-10-01T10:00:00.000Z", "dueAt": "2024-10-06T10:00:00.000Z", "returnedAt": "2024-10-05T18:00:00.000Z", "lost": false, "extension": { "kind": "none" } },
++    { "id": "loan4", "itemId": "i3", "memberId": "m2", "lentAt": "2024-09-03T10:00:00.000Z", "dueAt": "2024-09-10T10:00:00.000Z", "returnedAt": "2024-09-13T12:00:00.000Z", "lost": false, "extension": { "kind": "none" } }
+   ]
+ }
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..a001adc 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -33,6 +33,7 @@ export function lend(db: Db, itemId: string, memberId: string, now = new Date())
+     dueAt: due.toISOString(),
+     returnedAt: null,
+     lost: false,
++    extension: { kind: "none" },
+   };
+   db.loans.push(loan);
+   member.activeLoanCount += 1;
+@@ -58,3 +59,60 @@ export function markLost(db: Db, loanId: string): void {
+ export function overdueLoans(db: Db, now = new Date()): Loan[] {
+   return db.loans.filter((l) => l.returnedAt === null && !l.lost && new Date(l.dueAt) < now);
+ }
++
++function findOpenLoan(db: Db, loanId: string): Loan {
++  const loan = db.loans.find((l) => l.id === loanId);
++  if (!loan) throw new Error(`loan ${loanId} not found`);
++  if (loan.returnedAt !== null || loan.lost) throw new Error(`loan ${loanId} は既に終了している`);
++  return loan;
++}
++
++// 部員が希望する返却期限を添えて延長を申請する
++export function requestExtension(db: Db, loanId: string, requestedDue: Date, now = new Date()): void {
++  const loan = findOpenLoan(db, loanId);
++  switch (loan.extension.kind) {
++    case "none":
++      break;
++    case "requested":
++      throw new Error(`loan ${loanId} は延長申請中`);
++    default:
++      loan.extension satisfies never;
++  }
++  if (!(requestedDue > new Date(loan.dueAt) && requestedDue > now)) {
++    throw new Error(`希望期限 ${requestedDue.toISOString()} は現在の期限 ${loan.dueAt} と今より後である必要がある`);
++  }
++  loan.extension = {
++    kind: "requested",
++    requestedAt: now.toISOString(),
++    requestedDueAt: requestedDue.toISOString(),
++  };
++}
++
++// 機材係が承認: 期限を希望期限に更新する
++export function approveExtension(db: Db, loanId: string): void {
++  const loan = findOpenLoan(db, loanId);
++  switch (loan.extension.kind) {
++    case "requested":
++      loan.dueAt = loan.extension.requestedDueAt;
++      loan.extension = { kind: "none" };
++      break;
++    case "none":
++      throw new Error(`loan ${loanId} に延長申請がない`);
++    default:
++      loan.extension satisfies never;
++  }
++}
++
++// 機材係が却下: 期限は変えず申請だけ消す
++export function rejectExtension(db: Db, loanId: string): void {
++  const loan = findOpenLoan(db, loanId);
++  switch (loan.extension.kind) {
++    case "requested":
++      loan.extension = { kind: "none" };
++      break;
++    case "none":
++      throw new Error(`loan ${loanId} に延長申請がない`);
++    default:
++      loan.extension satisfies never;
++  }
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..0b8ab3f 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -20,6 +20,11 @@ export type Member = {
+   activeLoanCount: number; // lend / giveBack で更新する
+ };
+ 
++// 延長申請の状態。申請中だけ申請日と希望期限を持つ
++export type Extension =
++  | { kind: "none" }
++  | { kind: "requested"; requestedAt: string; requestedDueAt: string }; // ISO8601
++
+ export type Loan = {
+   id: string;
+   itemId: string;
+@@ -28,6 +33,7 @@ export type Loan = {
+   dueAt: string; // ISO8601
+   returnedAt: string | null;
+   lost: boolean;
++  extension: Extension;
+ };
+ 
+ export type Db = {

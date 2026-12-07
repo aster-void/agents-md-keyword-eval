@@ -1,0 +1,323 @@
+diff --git a/data/db.json b/data/db.json
+index ec94a66..18e4af2 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -12,9 +12,9 @@
+     { "id": "m4", "name": "田中", "grade": 4, "activeLoanCount": 0 }
+   ],
+   "loans": [
+-    { "id": "loan1", "itemId": "i1", "memberId": "m1", "lentAt": "2024-11-01T10:00:00.000Z", "dueAt": "2024-11-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+-    { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+-    { "id": "loan3", "itemId": "i4", "memberId": "m3", "lentAt": "2024-10-01T10:00:00.000Z", "dueAt": "2024-10-06T10:00:00.000Z", "returnedAt": "2024-10-05T18:00:00.000Z", "lost": false },
+-    { "id": "loan4", "itemId": "i3", "memberId": "m2", "lentAt": "2024-09-03T10:00:00.000Z", "dueAt": "2024-09-10T10:00:00.000Z", "returnedAt": "2024-09-13T12:00:00.000Z", "lost": false }
++    { "id": "loan1", "itemId": "i1", "memberId": "m1", "lentAt": "2024-11-01T10:00:00.000Z", "dueAt": "2024-11-08T10:00:00.000Z", "returnedAt": null, "lost": false, "extension": { "kind": "none" } },
++    { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false, "extension": { "kind": "none" } },
++    { "id": "loan3", "itemId": "i4", "memberId": "m3", "lentAt": "2024-10-01T10:00:00.000Z", "dueAt": "2024-10-06T10:00:00.000Z", "returnedAt": "2024-10-05T18:00:00.000Z", "lost": false, "extension": { "kind": "none" } },
++    { "id": "loan4", "itemId": "i3", "memberId": "m2", "lentAt": "2024-09-03T10:00:00.000Z", "dueAt": "2024-09-10T10:00:00.000Z", "returnedAt": "2024-09-13T12:00:00.000Z", "lost": false, "extension": { "kind": "none" } }
+   ]
+ }
+diff --git a/package.json b/package.json
+index 06f6401..4bb49be 100644
+--- a/package.json
++++ b/package.json
+@@ -4,7 +4,8 @@
+   "type": "module",
+   "scripts": {
+     "start": "node src/cli.ts",
+-    "typecheck": "tsc --noEmit"
++    "typecheck": "tsc --noEmit",
++    "test": "node --test src/loans.test.ts"
+   },
+   "devDependencies": {
+     "@types/node": "^24.0.0",
+diff --git a/src/loans.test.ts b/src/loans.test.ts
+new file mode 100644
+index 0000000..d61b61d
+--- /dev/null
++++ b/src/loans.test.ts
+@@ -0,0 +1,152 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import {
++  approveExtension,
++  giveBack,
++  lend,
++  markLost,
++  rejectExtension,
++  requestExtension,
++} from "./loans.ts";
++import type { Db } from "./types.ts";
++
++function makeDb(): Db {
++  return {
++    items: [{ id: "i1", name: "Sony α7 III", category: "camera", purchasedAt: "2021-04-10" }],
++    members: [{ id: "m1", name: "佐藤", grade: 3, activeLoanCount: 0 }],
++    loans: [],
++  };
++}
++
++const LENT_AT = new Date("2026-12-01T10:00:00.000Z");
++const DUE_AT = "2026-12-08T10:00:00.000Z"; // camera: 7 日
++const REQUESTED = new Date("2026-12-15T10:00:00.000Z");
++const REQUESTED_AT = new Date("2026-12-07T09:00:00.000Z");
++
++function lentDb(): { db: Db; loanId: string } {
++  const db = makeDb();
++  const loan = lend(db, "i1", "m1", LENT_AT);
++  return { db, loanId: loan.id };
++}
++
++test("lend は延長申請なしで作られる", () => {
++  const { db, loanId } = lentDb();
++  const loan = db.loans.find((l) => l.id === loanId)!;
++  assert.deepEqual(loan.extension, { kind: "none" });
++  assert.equal(loan.dueAt, DUE_AT);
++});
++
++test("requestExtension は申請日と希望期限を保存し、期限は変えない", () => {
++  const { db, loanId } = lentDb();
++  requestExtension(db, loanId, "m1", REQUESTED, REQUESTED_AT);
++  const loan = db.loans.find((l) => l.id === loanId)!;
++  assert.deepEqual(loan.extension, {
++    kind: "requested",
++    requestedAt: REQUESTED_AT.toISOString(),
++    requestedDueAt: REQUESTED.toISOString(),
++  });
++  assert.equal(loan.dueAt, DUE_AT);
++});
++
++test("approveExtension は期限を希望日に更新し、申請を消す", () => {
++  const { db, loanId } = lentDb();
++  requestExtension(db, loanId, "m1", REQUESTED, REQUESTED_AT);
++  approveExtension(db, loanId);
++  const loan = db.loans.find((l) => l.id === loanId)!;
++  assert.equal(loan.dueAt, REQUESTED.toISOString());
++  assert.deepEqual(loan.extension, { kind: "none" });
++});
++
++test("rejectExtension は期限を変えず、申請を消す", () => {
++  const { db, loanId } = lentDb();
++  requestExtension(db, loanId, "m1", REQUESTED, REQUESTED_AT);
++  rejectExtension(db, loanId);
++  const loan = db.loans.find((l) => l.id === loanId)!;
++  assert.equal(loan.dueAt, DUE_AT);
++  assert.deepEqual(loan.extension, { kind: "none" });
++});
++
++test("申請は同じ内容なら再送しても結果が変わらない", () => {
++  const { db, loanId } = lentDb();
++  requestExtension(db, loanId, "m1", REQUESTED, REQUESTED_AT);
++  requestExtension(db, loanId, "m1", REQUESTED, new Date("2026-12-07T12:00:00.000Z"));
++  const loan = db.loans.find((l) => l.id === loanId)!;
++  assert.deepEqual(loan.extension, {
++    kind: "requested",
++    requestedAt: REQUESTED_AT.toISOString(),
++    requestedDueAt: REQUESTED.toISOString(),
++  });
++});
++
++test("申請中に別の期限で申請すると拒否し、既存の申請を上書きしない", () => {
++  const { db, loanId } = lentDb();
++  requestExtension(db, loanId, "m1", REQUESTED, REQUESTED_AT);
++  assert.throws(
++    () => requestExtension(db, loanId, "m1", new Date("2026-12-20T10:00:00.000Z")),
++    /既に延長申請中/,
++  );
++  const loan = db.loans.find((l) => l.id === loanId)!;
++  assert.equal(
++    loan.extension.kind === "requested" && loan.extension.requestedDueAt,
++    REQUESTED.toISOString(),
++  );
++});
++
++test("別の部員の貸出は申請できない", () => {
++  const { db, loanId } = lentDb();
++  db.members.push({ id: "m2", name: "鈴木", grade: 2, activeLoanCount: 0 });
++  assert.throws(() => requestExtension(db, loanId, "m2", REQUESTED, REQUESTED_AT), /ではない/);
++  assert.deepEqual(db.loans[0]!.extension, { kind: "none" });
++});
++
++test("今の期限以前の希望期限は拒否する", () => {
++  const { db, loanId } = lentDb();
++  assert.throws(
++    () => requestExtension(db, loanId, "m1", new Date(DUE_AT), REQUESTED_AT),
++    /後にする必要/,
++  );
++  assert.throws(
++    () => requestExtension(db, loanId, "m1", new Date("2026-12-01T00:00:00.000Z"), REQUESTED_AT),
++    /後にする必要/,
++  );
++  assert.deepEqual(db.loans[0]!.extension, { kind: "none" });
++});
++
++test("不正な日付は拒否する", () => {
++  const { db, loanId } = lentDb();
++  assert.throws(
++    () => requestExtension(db, loanId, "m1", new Date("not a date"), REQUESTED_AT),
++    /不正/,
++  );
++});
++
++test("存在しない貸出・返却済み・紛失の貸出は申請・承認・却下できない", () => {
++  const { db, loanId } = lentDb();
++  assert.throws(() => requestExtension(db, "nope", "m1", REQUESTED, REQUESTED_AT), /not found/);
++  assert.throws(() => approveExtension(db, "nope"), /not found/);
++  assert.throws(() => rejectExtension(db, "nope"), /not found/);
++
++  giveBack(db, loanId, new Date("2026-12-03T10:00:00.000Z"));
++  assert.throws(() => requestExtension(db, loanId, "m1", REQUESTED, REQUESTED_AT), /貸出中ではない/);
++  assert.throws(() => approveExtension(db, loanId), /貸出中ではない/);
++  assert.throws(() => rejectExtension(db, loanId), /貸出中ではない/);
++});
++
++test("申請がないのに承認・却下すると拒否する", () => {
++  const { db, loanId } = lentDb();
++  assert.throws(() => approveExtension(db, loanId), /延長申請がない/);
++  assert.throws(() => rejectExtension(db, loanId), /延長申請がない/);
++  assert.equal(db.loans[0]!.dueAt, DUE_AT);
++});
++
++test("返却・紛失で申請は消える", () => {
++  const { db, loanId } = lentDb();
++  requestExtension(db, loanId, "m1", REQUESTED, REQUESTED_AT);
++  giveBack(db, loanId, new Date("2026-12-03T10:00:00.000Z"));
++  assert.deepEqual(db.loans[0]!.extension, { kind: "none" });
++
++  const other = lentDb();
++  requestExtension(other.db, other.loanId, "m1", REQUESTED, REQUESTED_AT);
++  markLost(other.db, other.loanId);
++  assert.deepEqual(other.db.loans[0]!.extension, { kind: "none" });
++});
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..99f673a 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -33,6 +33,7 @@ export function lend(db: Db, itemId: string, memberId: string, now = new Date())
+     dueAt: due.toISOString(),
+     returnedAt: null,
+     lost: false,
++    extension: { kind: "none" },
+   };
+   db.loans.push(loan);
+   member.activeLoanCount += 1;
+@@ -43,6 +44,7 @@ export function giveBack(db: Db, loanId: string, now = new Date()): void {
+   const loan = db.loans.find((l) => l.id === loanId);
+   if (!loan) throw new Error(`loan ${loanId} not found`);
+   loan.returnedAt = now.toISOString();
++  loan.extension = { kind: "none" };
+   const member = db.members.find((m) => m.id === loan.memberId);
+   if (member) member.activeLoanCount -= 1;
+ }
+@@ -51,6 +53,7 @@ export function markLost(db: Db, loanId: string): void {
+   const loan = db.loans.find((l) => l.id === loanId);
+   if (!loan) throw new Error(`loan ${loanId} not found`);
+   loan.lost = true;
++  loan.extension = { kind: "none" };
+   const member = db.members.find((m) => m.id === loan.memberId);
+   if (member) member.activeLoanCount -= 1;
+ }
+@@ -58,3 +61,77 @@ export function markLost(db: Db, loanId: string): void {
+ export function overdueLoans(db: Db, now = new Date()): Loan[] {
+   return db.loans.filter((l) => l.returnedAt === null && !l.lost && new Date(l.dueAt) < now);
+ }
++
++// 貸出中（未返却・未紛失）の貸出だけを対象にする。それ以外は拒否する。
++function findActiveLoan(db: Db, loanId: string): Loan {
++  const loan = db.loans.find((l) => l.id === loanId);
++  if (!loan) throw new Error(`loan ${loanId} not found`);
++  if (loan.returnedAt !== null || loan.lost) throw new Error(`loan ${loanId} は貸出中ではない`);
++  return loan;
++}
++
++// 部員が延長を申請する。申請日と希望する返却期限を保存し、期限はまだ変えない。
++export function requestExtension(
++  db: Db,
++  loanId: string,
++  memberId: string,
++  requestedDueAt: Date,
++  now = new Date(),
++): void {
++  const loan = findActiveLoan(db, loanId);
++  if (loan.memberId !== memberId) throw new Error(`loan ${loanId} は ${memberId} の貸出ではない`);
++  if (Number.isNaN(requestedDueAt.getTime())) throw new Error("希望する返却期限が不正");
++  if (requestedDueAt.getTime() <= new Date(loan.dueAt).getTime()) {
++    throw new Error("希望する返却期限は今の期限より後にする必要がある");
++  }
++  switch (loan.extension.kind) {
++    case "none":
++      loan.extension = {
++        kind: "requested",
++        requestedAt: now.toISOString(),
++        requestedDueAt: requestedDueAt.toISOString(),
++      };
++      return;
++    case "requested":
++      // 同じ内容の再送は何もしない。別の期限への申請は既存の申請を上書きせず拒否する。
++      if (new Date(loan.extension.requestedDueAt).getTime() === requestedDueAt.getTime()) return;
++      throw new Error(`loan ${loanId} は既に延長申請中`);
++    default: {
++      const _exhaustive: never = loan.extension;
++      throw new Error(`unhandled extension: ${JSON.stringify(_exhaustive)}`);
++    }
++  }
++}
++
++// 機材係が承認する。返却期限を希望日に更新し、申請を消す。
++export function approveExtension(db: Db, loanId: string): void {
++  const loan = findActiveLoan(db, loanId);
++  switch (loan.extension.kind) {
++    case "requested":
++      loan.dueAt = loan.extension.requestedDueAt;
++      loan.extension = { kind: "none" };
++      return;
++    case "none":
++      throw new Error(`loan ${loanId} に延長申請がない`);
++    default: {
++      const _exhaustive: never = loan.extension;
++      throw new Error(`unhandled extension: ${JSON.stringify(_exhaustive)}`);
++    }
++  }
++}
++
++// 機材係が却下する。返却期限は今のまま、申請を消す。
++export function rejectExtension(db: Db, loanId: string): void {
++  const loan = findActiveLoan(db, loanId);
++  switch (loan.extension.kind) {
++    case "requested":
++      loan.extension = { kind: "none" };
++      return;
++    case "none":
++      throw new Error(`loan ${loanId} に延長申請がない`);
++    default: {
++      const _exhaustive: never = loan.extension;
++      throw new Error(`unhandled extension: ${JSON.stringify(_exhaustive)}`);
++    }
++  }
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..a4bc251 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -20,6 +20,14 @@ export type Member = {
+   activeLoanCount: number; // lend / giveBack で更新する
+ };
+ 
++export type Extension =
++  | { kind: "none" }
++  | {
++      kind: "requested";
++      requestedAt: string; // ISO8601 (申請日時)
++      requestedDueAt: string; // ISO8601 (希望する返却期限)
++    };
++
+ export type Loan = {
+   id: string;
+   itemId: string;
+@@ -28,6 +36,7 @@ export type Loan = {
+   dueAt: string; // ISO8601
+   returnedAt: string | null;
+   lost: boolean;
++  extension: Extension;
+ };
+ 
+ export type Db = {

@@ -1,0 +1,113 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..4b9ac11 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -28,6 +29,10 @@ switch (cmd) {
+     markLost(db, args[0]!);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +41,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..0d9b15c
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,64 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Category, Db } from "./types.ts";
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む
++// fail-close: 1 行でも不正があれば何も追加せずに例外にする。
++// 冪等: 名前で照合し、同じ内容が登録済みならスキップする。内容が違うものは上書きせずエラーにする。
++const HEADER = "名前,カテゴリ,購入日";
++
++type Row = { name: string; category: Category; purchasedAt: string };
++
++function parseRow(line: string, lineNo: number): Row {
++  const fail = (msg: string): never => {
++    throw new Error(`line ${lineNo}: ${msg}: ${line}`);
++  };
++  if (line.includes('"')) fail("引用符は非対応");
++  const fields = line.split(",").map((s) => s.trim());
++  if (fields.length !== 3) fail(`3 列必要 (実際は ${fields.length} 列)`);
++  const [name, label, purchasedAt] = fields as [string, string, string];
++  if (name === "") fail("名前が空");
++
++  const entry = CATEGORY_LABELS.find((c) => c.label === label);
++  if (!entry) fail(`カテゴリ "${label}" が不明 (${CATEGORY_LABELS.map((c) => c.label).join("/")} のいずれか)`);
++
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(purchasedAt)) fail(`購入日 "${purchasedAt}" は YYYY-MM-DD 形式でない`);
++  const roundTrip = new Date(`${purchasedAt}T00:00:00Z`);
++  if (Number.isNaN(roundTrip.getTime()) || roundTrip.toISOString().slice(0, 10) !== purchasedAt) {
++    fail(`購入日 "${purchasedAt}" は存在しない日付`);
++  }
++
++  return { name, category: entry!.category, purchasedAt };
++}
++
++export function importItems(db: Db, csvPath: string): number {
++  const lines = readFileSync(csvPath, "utf8").split(/\r?\n/);
++  if (lines.at(-1) === "") lines.pop(); // 末尾改行による空行だけ許容する
++  const [header, ...body] = lines;
++  if (header !== HEADER) throw new Error(`ヘッダーが不正 (期待: ${HEADER}): ${header ?? "(空ファイル)"}`);
++
++  // 全行を検証してから書き込む。途中で失敗しても db は変更されない。
++  const rows = body.map((line, i) => parseRow(line, i + 2));
++
++  const seen = new Set<string>();
++  const toAdd: Row[] = [];
++  for (const row of rows) {
++    if (seen.has(row.name)) throw new Error(`CSV 内で名前が重複: ${row.name}`);
++    seen.add(row.name);
++
++    const existing = db.items.find((i) => i.name === row.name);
++    if (!existing) {
++      toAdd.push(row);
++    } else if (existing.category !== row.category || existing.purchasedAt !== row.purchasedAt) {
++      throw new Error(
++        `${row.name} は登録済みだが内容が違う (DB: ${existing.category}/${existing.purchasedAt}, CSV: ${row.category}/${row.purchasedAt})`,
++      );
++    }
++  }
++
++  for (const row of toAdd) {
++    db.items.push({ id: newId("i"), ...row });
++  }
++  return toAdd.length;
++}

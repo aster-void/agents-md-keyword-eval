@@ -1,2 +1,3 @@
-results/
+results/*
+!results/main/
 __pycache__/

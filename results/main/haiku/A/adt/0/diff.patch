@@ -1,0 +1,82 @@
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..61a5fae 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -55,6 +55,52 @@ export function markLost(db: Db, loanId: string): void {
+   if (member) member.activeLoanCount -= 1;
+ }
+ 
++function findOpenLoan(db: Db, loanId: string): Loan {
++  const loan = db.loans.find((l) => l.id === loanId);
++  if (!loan) throw new Error(`loan ${loanId} not found`);
++  if (loan.returnedAt !== null || loan.lost) throw new Error(`loan ${loanId} は返却済みか紛失扱い`);
++  return loan;
++}
++
++// 部員が延長を申請する。希望期限は今の期限より後で、今日より後でなければならない。
++export function requestExtension(
++  db: Db,
++  loanId: string,
++  requestedDueAt: Date,
++  now = new Date(),
++): Loan {
++  const loan = findOpenLoan(db, loanId);
++  if (loan.extensionRequest) throw new Error(`loan ${loanId} は申請中`);
++  if (requestedDueAt.getTime() <= new Date(loan.dueAt).getTime()) {
++    throw new Error("希望期限は今の返却期限より後にしてください");
++  }
++  if (requestedDueAt.getTime() <= now.getTime()) {
++    throw new Error("希望期限は未来の日時にしてください");
++  }
++  loan.extensionRequest = {
++    requestedAt: now.toISOString(),
++    requestedDueAt: requestedDueAt.toISOString(),
++  };
++  return loan;
++}
++
++// 機材係が承認: 返却期限を希望期限に更新し、申請を消す。
++export function approveExtension(db: Db, loanId: string): Loan {
++  const loan = findOpenLoan(db, loanId);
++  if (!loan.extensionRequest) throw new Error(`loan ${loanId} に申請はありません`);
++  loan.dueAt = loan.extensionRequest.requestedDueAt;
++  loan.extensionRequest = null;
++  return loan;
++}
++
++// 機材係が却下: 返却期限は変えず、申請だけ消す。
++export function rejectExtension(db: Db, loanId: string): Loan {
++  const loan = findOpenLoan(db, loanId);
++  if (!loan.extensionRequest) throw new Error(`loan ${loanId} に申請はありません`);
++  loan.extensionRequest = null;
++  return loan;
++}
++
+ export function overdueLoans(db: Db, now = new Date()): Loan[] {
+   return db.loans.filter((l) => l.returnedAt === null && !l.lost && new Date(l.dueAt) < now);
+ }
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..48d32c7 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -20,6 +20,12 @@ export type Member = {
+   activeLoanCount: number; // lend / giveBack で更新する
+ };
+ 
++// 承認待ちの延長申請。承認・却下のどちらでも消す。
++export type ExtensionRequest = {
++  requestedAt: string; // ISO8601 (申請日)
++  requestedDueAt: string; // ISO8601 (希望する返却期限)
++};
++
+ export type Loan = {
+   id: string;
+   itemId: string;
+@@ -28,6 +34,7 @@ export type Loan = {
+   dueAt: string; // ISO8601
+   returnedAt: string | null;
+   lost: boolean;
++  extensionRequest?: ExtensionRequest | null; // 古いデータには無いので optional
+ };
+ 
+ export type Db = {

@@ -1,0 +1,59 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..66e4f4a 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { importItems } from "./import-items.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -28,6 +29,10 @@ switch (cmd) {
+     markLost(db, args[0]!);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +41,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-items <csv>|import-members <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..ba3a5a9
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,22 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db } from "./types.ts";
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む
++export function importItems(db: Db, csvPath: string): number {
++  const rows = readFileSync(csvPath, "utf8").trim().split("\n").slice(1);
++  let added = 0;
++  for (const row of rows) {
++    const [name, label, purchasedAt] = row.split(",").map((s) => s.trim());
++    const category = CATEGORY_LABELS.find((c) => c.label === label)?.category;
++    if (!name || !category || !/^\d{4}-\d{2}-\d{2}$/.test(purchasedAt ?? "")) {
++      console.warn(`skip: ${row}`);
++      continue;
++    }
++    if (db.items.some((i) => i.name === name)) continue;
++    db.items.push({ id: newId("i"), name, category, purchasedAt: purchasedAt! });
++    added++;
++  }
++  return added;
++}

@@ -1,0 +1,91 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..d876d8e 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,24 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    // 4月に1回。年度 (省略時は今年) ごとに1度だけ学年を上げる
++    const year = Number(args[0] ?? new Date().getFullYear());
++    if (!Number.isInteger(year)) throw new Error(`年度が不正: ${args[0]}`);
++    const result = promote(db, year);
++    if (result.skipped) {
++      console.log(`${year} 年度は昇級済みなので何もしない`);
++      break;
++    }
++    saveDb(db);
++    console.log(`${result.promoted} 人を昇級`);
++    if (result.graduated.length > 0) console.log(`卒業 (名簿から削除): ${result.graduated.join(", ")}`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [year]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..deee8e5
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,37 @@
++import type { Db } from "./types.ts";
++
++// 4年生は卒業。学年を上げる前に名簿から外す。
++export const GRADUATING_GRADE = 4;
++
++export type PromoteResult = {
++  skipped: boolean; // その年度は昇級済みだった
++  promoted: number; // 残った部員の人数 (学年を上げた人数)
++  graduated: string[]; // 卒業して名簿から外した人の名前
++};
++
++// 学年を1つ上げ、卒業生を名簿から外す。
++// 同じ年度に二度実行されても何も変えない (冪等)。
++// 卒業生に貸出中の備品があれば何も変えずにエラーにする (返却後に再実行)。
++export function promote(db: Db, year: number): PromoteResult {
++  const done = db.promotedYears ?? [];
++  if (done.includes(year)) return { skipped: true, promoted: 0, graduated: [] };
++
++  const graduating = db.members.filter((m) => m.grade >= GRADUATING_GRADE);
++  const blocked = graduating.filter((m) => m.activeLoanCount > 0);
++  if (blocked.length > 0) {
++    throw new Error(
++      `貸出中の備品がある卒業生がいるため中止: ${blocked.map((m) => m.name).join(", ")} (返却してから再実行)`,
++    );
++  }
++
++  db.members = db.members
++    .filter((m) => m.grade < GRADUATING_GRADE)
++    .map((m) => ({ ...m, grade: m.grade + 1 }));
++  db.promotedYears = [...done, year];
++
++  return {
++    skipped: false,
++    promoted: db.members.length,
++    graduated: graduating.map((m) => m.name),
++  };
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..a7710eb 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,5 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  promotedYears?: number[]; // promote を実行済みの年度 (冪等性のため)
+ };

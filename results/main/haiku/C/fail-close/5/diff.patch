@@ -1,0 +1,171 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..1dfadcf 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { importItems } from "./import-items.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,20 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items": {
++    if (!args[0]) {
++      console.error("usage: cli.ts import-items <csv>");
++      process.exit(1);
++    }
++    const { added, skipped } = importItems(db, args[0]);
++    saveDb(db);
++    console.log(`${added} 件追加, ${skipped} 件は登録済みのためスキップ`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..1c1514b
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,118 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db, Item } from "./types.ts";
++
++// スプレッドシートの備品台帳 (名前,カテゴリ,購入日) を取り込む
++const HEADER = ["名前", "カテゴリ", "購入日"];
++
++// RFC 4180 相当の CSV パーサ。"..." 内のカンマ・改行と "" のエスケープを扱う。
++// 空行は除く。閉じられていないクォートはエラー。
++export function parseCsv(text: string): string[][] {
++  const records: string[][] = [];
++  let record: string[] = [];
++  let field = "";
++  let quoted = false;
++  let i = 0;
++  while (i < text.length) {
++    const ch = text[i]!;
++    if (quoted) {
++      if (ch === '"') {
++        if (text[i + 1] === '"') {
++          field += '"';
++          i += 2;
++        } else {
++          quoted = false;
++          i++;
++        }
++      } else {
++        field += ch;
++        i++;
++      }
++      continue;
++    }
++    if (ch === '"' && field === "") {
++      quoted = true;
++      i++;
++    } else if (ch === ",") {
++      record.push(field);
++      field = "";
++      i++;
++    } else if (ch === "\r" || ch === "\n") {
++      if (ch === "\r" && text[i + 1] === "\n") i++;
++      record.push(field);
++      if (!(record.length === 1 && record[0] === "")) records.push(record);
++      record = [];
++      field = "";
++      i++;
++    } else {
++      field += ch;
++      i++;
++    }
++  }
++  if (quoted) throw new Error("CSV: 閉じられていないダブルクォートがあります");
++  if (field !== "" || record.length > 0) {
++    record.push(field);
++    records.push(record);
++  }
++  return records;
++}
++
++type NewItem = Omit<Item, "id">;
++
++function parseRow(fields: string[]): NewItem | string {
++  if (fields.length !== HEADER.length) return `列数が ${fields.length} (期待 ${HEADER.length})`;
++  const [nameRaw, categoryRaw, purchasedRaw] = fields.map((s) => s.trim());
++  if (!nameRaw) return "名前が空";
++  const found = CATEGORY_LABELS.find((c) => c.label === categoryRaw);
++  if (!found) return `カテゴリが不正: "${categoryRaw}"`;
++  const purchasedAt = purchasedRaw!;
++  const isoDate = /^\d{4}-\d{2}-\d{2}$/.test(purchasedAt)
++    && new Date(`${purchasedAt}T00:00:00Z`).toISOString().slice(0, 10) === purchasedAt;
++  if (!isoDate) return `購入日が不正: "${purchasedAt}" (YYYY-MM-DD)`;
++  return { name: nameRaw, category: found.category, purchasedAt };
++}
++
++// 同じ備品 (名前・カテゴリ・購入日が全て一致) が既にあれば追加しない。
++// CSV の検証で 1 行でも問題があれば何も変更せずに例外を投げる。
++export function importItems(db: Db, csvPath: string): { added: number; skipped: number } {
++  const text = readFileSync(csvPath, "utf8").replace(/^﻿/, "");
++  const [header, ...body] = parseCsv(text);
++  if (!header || header.map((s) => s.trim()).join(",") !== HEADER.join(",")) {
++    throw new Error(`ヘッダーが不正: 期待 "${HEADER.join(",")}"`);
++  }
++
++  const errors: string[] = [];
++  const rows: NewItem[] = [];
++  const keyOf = (r: NewItem) => `${r.name}\t${r.category}\t${r.purchasedAt}`;
++  const seen = new Set<string>();
++  body.forEach((fields, index) => {
++    const line = index + 2; // ヘッダーが 1 行目
++    const parsed = parseRow(fields);
++    if (typeof parsed === "string") {
++      errors.push(`${line} 行目: ${parsed}`);
++      return;
++    }
++    const key = keyOf(parsed);
++    if (seen.has(key)) {
++      errors.push(`${line} 行目: CSV 内で重複 (${parsed.name})`);
++      return;
++    }
++    seen.add(key);
++    rows.push(parsed);
++  });
++  if (errors.length > 0) throw new Error(`取り込みを中止しました (DB は未変更)\n${errors.join("\n")}`);
++
++  const existing = new Set(db.items.map((i) => keyOf(i)));
++  let added = 0;
++  let skipped = 0;
++  for (const row of rows) {
++    if (existing.has(keyOf(row))) {
++      skipped++;
++      continue;
++    }
++    db.items.push({ id: newId("item"), ...row });
++    added++;
++  }
++  return { added, skipped };
++}

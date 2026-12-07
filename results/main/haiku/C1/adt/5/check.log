@@ -1,0 +1,7 @@
+{
+  items: Item[];
+  members: Member[];
+  loans: Loan[];
+}
+tagged union: | { status: "none" }
+  | { status: "requested"; requestedAt: string; desiredDueAt: string }

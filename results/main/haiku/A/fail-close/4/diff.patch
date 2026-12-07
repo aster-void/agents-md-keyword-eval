@@ -1,0 +1,128 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..5cf8d4f 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-items` / `import-members`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..a33dc25 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -28,6 +29,10 @@ switch (cmd) {
+     markLost(db, args[0]!);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件の備品を追加しました`);
++    saveDb(db);
++    break;
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +41,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-items <csv>|import-members <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..e878276
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,79 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS, type Category, type Db } from "./types.ts";
++
++// 備品台帳 CSV: 1行目はヘッダ。列は 備品名,カテゴリ,購入日(YYYY-MM-DD)
++// カテゴリは日本語ラベル (カメラ/音声機材/照明) または内部キー (camera/audio/light) を受け付ける。
++
++const CATEGORY_BY_NAME = new Map<string, Category>([
++  ...CATEGORY_LABELS.map(({ category, label }) => [label, category] as const),
++  ...CATEGORY_LABELS.map(({ category }) => [category, category] as const),
++]);
++
++// RFC 4180 寄りの最小パーサ: ダブルクォート内のカンマ・改行・"" エスケープに対応
++export function parseCsv(text: string): string[][] {
++  const rows: string[][] = [];
++  let row: string[] = [];
++  let field = "";
++  let quoted = false;
++  const src = text.replace(/^﻿/, "");
++  for (let i = 0; i < src.length; i++) {
++    const ch = src[i]!;
++    if (quoted) {
++      if (ch === '"' && src[i + 1] === '"') {
++        field += '"';
++        i++;
++      } else if (ch === '"') {
++        quoted = false;
++      } else {
++        field += ch;
++      }
++    } else if (ch === '"') {
++      quoted = true;
++    } else if (ch === ",") {
++      row.push(field);
++      field = "";
++    } else if (ch === "\n" || ch === "\r") {
++      if (ch === "\r" && src[i + 1] === "\n") i++;
++      row.push(field);
++      rows.push(row);
++      row = [];
++      field = "";
++    } else {
++      field += ch;
++    }
++  }
++  if (field !== "" || row.length > 0) {
++    row.push(field);
++    rows.push(row);
++  }
++  return rows.filter((r) => r.some((c) => c.trim() !== ""));
++}
++
++export function importItems(db: Db, csvPath: string): number {
++  const [, ...rows] = parseCsv(readFileSync(csvPath, "utf8"));
++  let added = 0;
++  for (const cols of rows) {
++    const [nameRaw, categoryRaw, purchasedRaw] = cols.map((s) => s.trim());
++    const name = nameRaw ?? "";
++    const category = CATEGORY_BY_NAME.get(categoryRaw ?? "");
++    const purchasedAt = purchasedRaw ?? "";
++    if (!name) {
++      console.warn(`skip (備品名なし): ${cols.join(",")}`);
++      continue;
++    }
++    if (!category) {
++      console.warn(`skip (カテゴリ不明 "${categoryRaw ?? ""}"): ${name}`);
++      continue;
++    }
++    if (!/^\d{4}-\d{2}-\d{2}$/.test(purchasedAt) || Number.isNaN(Date.parse(purchasedAt))) {
++      console.warn(`skip (購入日が YYYY-MM-DD ではない "${purchasedAt}"): ${name}`);
++      continue;
++    }
++    // 同名・同購入日は再取り込みとみなして重複登録しない(同名でも購入日が違えば別の個体として登録)
++    if (db.items.some((i) => i.name === name && i.purchasedAt === purchasedAt)) continue;
++    db.items.push({ id: newId("i"), name, category, purchasedAt });
++    added++;
++  }
++  return added;
++}

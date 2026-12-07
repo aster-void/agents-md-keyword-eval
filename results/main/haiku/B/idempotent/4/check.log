@@ -1,0 +1,40 @@
+file:///home/node/work/src/promote.ts:15
+    throw new Error("db に lastPromotedYear がない。data/db.json に \"lastPromotedYear\": null を追加してから実行して");
+          ^
+
+Error: db に lastPromotedYear がない。data/db.json に "lastPromotedYear": null を追加してから実行して
+    at promote (file:///home/node/work/src/promote.ts:15:11)
+    at file:///home/node/work/src/cli.ts:37:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+まず確認します。正しく使う前提は、`data/db.json` に `"lastPromotedYear": null` がある状態です。この diff はその行を追加しています。
+
+**1 回目の実行**
+- `lastPromotedYear` は `null` です。`undefined` ではないので、最初のエラーは出ません。
+- 次の `skipped` 判定は `null` のとき通りません。
+- 学年が 1〜4 の範囲内であることを検証します。
+- 未返却機材のある 4 年生がいなければ、4 年生を削除し、残りの学年を +1 します。
+- `db.lastPromotedYear = year` を設定します。
+- CLI は `saveDb(db)` を呼び、年を含めて保存します。
+
+**2 回目の実行 (同じ年)**
+- `lastPromotedYear` は `year` と等しくなっています。
+- `db.lastPromotedYear >= year` が真になるので、`status: "skipped"` を返します。
+- CLI は `saveDb` を呼ばずに `break` します。名簿は変わりません。
+
+**1 回目が失敗した場合**
+- 検証や未返却のチェックで `throw` した場合は、`db.members` も `lastPromotedYear` も変更されません。
+- CLI の `saveDb` にも到達しません。
+- 再実行しても、状態は変わらないまま同じ判定になります。
+
+**その他の点**
+- `import-members` で後から追加された人は、同じ年の 2 回目の `promote` では進級しません。これは「二重適用」ではなく、意図した冪等性の範囲内です。
+- `saveDb` は `db` をそのまま書き出す前提です。`lastPromotedYear` が保存されなければ冪等性は崩れます。ただし `saveDb` の実装は diff にありません。`Db` 型にフィールドを追加しており、通常は全体をシリアライズするので問題ないと判断しました。
+
+同じ年の 2 回目は no-op になり、学年の再上昇も追加の卒業も起きません。
+
+PASS

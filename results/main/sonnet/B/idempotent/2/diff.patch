@@ -1,0 +1,111 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..90cf442 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/data/db.json b/data/db.json
+index ec94a66..a20bf31 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -1,4 +1,5 @@
+ {
++  "lastPromotedYear": 2026,
+   "items": [
+     { "id": "i1", "name": "Sony α7 III", "category": "camera", "purchasedAt": "2021-04-10" },
+     { "id": "i2", "name": "Zoom H5", "category": "audio", "purchasedAt": "2019-10-02" },
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..d61cd56 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,20 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    const r = promote(db, Number(args[0]));
++    if (r.kind === "already") {
++      console.log(`${r.year} 年度は処理済み`);
++      break;
++    }
++    saveDb(db);
++    console.log(`${r.year} 年度: ${r.promoted} 人進級、${r.graduated.length} 人卒業 (${r.graduated.join(", ")})`);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote <年度>|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..8f7fdaf
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,38 @@
++import type { Db } from "./types.ts";
++
++const MAX_GRADE = 4;
++
++export type PromoteResult =
++  | { kind: "already"; year: number }
++  | { kind: "promoted"; year: number; promoted: number; graduated: string[] };
++
++// 4月の進級処理: 全員の学年を +1 し、4年生は名簿から外す。
++// - 年度を明示させ db.lastPromotedYear と突き合わせる (同年度の再実行は何もしない=冪等)
++// - 検証をすべて終えてから変更する。1件でも問題があれば何も変えず throw
++export function promote(db: Db, year: number): PromoteResult {
++  if (!Number.isInteger(year)) throw new Error("年度を整数で指定してください (例: promote 2027)");
++  if (year === db.lastPromotedYear) return { kind: "already", year };
++  if (year !== db.lastPromotedYear + 1) {
++    throw new Error(`${year} 年度は指定できない (前回は ${db.lastPromotedYear} 年度。次は ${db.lastPromotedYear + 1})`);
++  }
++
++  for (const m of db.members) {
++    if (!Number.isInteger(m.grade) || m.grade < 1 || m.grade > MAX_GRADE) {
++      throw new Error(`${m.name} の学年が不正: ${m.grade}`);
++    }
++  }
++  const unreturned = db.members.filter(
++    (m) =>
++      m.grade === MAX_GRADE &&
++      db.loans.some((l) => l.memberId === m.id && l.returnedAt === null && !l.lost),
++  );
++  if (unreturned.length > 0) {
++    throw new Error(`未返却の機材がある卒業生がいる: ${unreturned.map((m) => m.name).join(", ")}`);
++  }
++
++  const graduated = db.members.filter((m) => m.grade === MAX_GRADE).map((m) => m.name);
++  db.members = db.members.filter((m) => m.grade !== MAX_GRADE);
++  for (const m of db.members) m.grade += 1;
++  db.lastPromotedYear = year;
++  return { kind: "promoted", year, promoted: db.members.length, graduated };
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..0e723bf 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,5 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  lastPromotedYear: number; // 最後に進級処理をした年度。promote の二重実行防止
+ };

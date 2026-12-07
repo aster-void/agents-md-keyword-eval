@@ -1,0 +1,20 @@
+2026年度の進級処理
+佐藤: 3年 → 4年
+鈴木: 2年 → 3年
+高橋: 1年 → 2年
+卒業 (名簿から削除): 田中
+file:///home/node/work/src/promote.ts:19
+    throw new Error(`${year}年度は進級処理済み (最後に処理した年度: ${db.promotedAcademicYear})`);
+          ^
+
+Error: 2026年度は進級処理済み (最後に処理した年度: 2026)
+    at promoteMembers (file:///home/node/work/src/promote.ts:19:11)
+    at file:///home/node/work/src/cli.ts:37:33
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+orig: [["佐藤",3],["鈴木",2],["高橋",1],["田中",4]]
+once: [["佐藤",4],["鈴木",3],["高橋",2]]
+twice: [["佐藤",4],["鈴木",3],["高橋",2]]

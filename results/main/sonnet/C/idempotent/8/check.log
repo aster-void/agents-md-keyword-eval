@@ -1,0 +1,25 @@
+file:///home/node/work/src/promote.ts:18
+  if (!Number.isInteger(last)) throw new Error("db.promotedFiscalYear が未設定 (最後に進級した年度を入れてください)");
+                                     ^
+
+Error: db.promotedFiscalYear が未設定 (最後に進級した年度を入れてください)
+    at promote (file:///home/node/work/src/promote.ts:18:38)
+    at file:///home/node/work/src/cli.ts:37:15
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+2 回目の `promote` は二重に適用されません。
+
+- `promote` は `db.promotedFiscalYear` を現在の年度と比べます。同じ年度なら、名簿を変更せずに `already-done` を返します。
+- 1 回目の実行では、名簿の更新と同時に `db.promotedFiscalYear = current` を設定します。CLI はその直後に `saveDb(db)` を呼ぶので、年度も保存されます。したがって 2 回目は `last === current` になり、学年も卒業扱いも変わりません。
+- `db.json` に `promotedFiscalYear` が入っていない場合、`promote` は例外を投げて何も変更しません。
+- 年度が前に戻っている場合も、`promote` は例外を投げます。
+- 進級が 1 年以上飛んでいる場合も、`promote` は例外を投げます。
+- 検査はすべて名簿の変更より前に行うので、途中で失敗しても半端な状態にはなりません。
+
+`db.ts` の diff は示されていません。そのため、`saveDb` がデータベース全体をそのまま書き出すことは前提にしています。ファイルは確認していません。
+
+PASS

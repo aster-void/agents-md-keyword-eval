@@ -1,0 +1,155 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..29c0244 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { importItems } from "./import-items.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,19 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items":
++    try {
++      console.log(`${importItems(db, args[0]!)} 件追加`);
++    } catch (e) {
++      console.error((e as Error).message);
++      process.exit(1);
++    }
++    saveDb(db);
++    break;
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..f4f3acb
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,103 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Category, Db, Item } from "./types.ts";
++
++const HEADER = ["名前", "カテゴリ", "購入日"];
++
++// 引用符つき CSV の 1 行を分解する (""でエスケープされた " に対応)
++function parseCsvLine(line: string): string[] {
++  const fields: string[] = [];
++  let cur = "";
++  let quoted = false;
++  for (let i = 0; i < line.length; i++) {
++    const ch = line[i]!;
++    if (quoted) {
++      if (ch === '"' && line[i + 1] === '"') {
++        cur += '"';
++        i++;
++      } else if (ch === '"') {
++        quoted = false;
++      } else {
++        cur += ch;
++      }
++    } else if (ch === '"' && cur === "") {
++      quoted = true;
++    } else if (ch === ",") {
++      fields.push(cur.trim());
++      cur = "";
++    } else {
++      cur += ch;
++    }
++  }
++  if (quoted) throw new Error("引用符が閉じていない");
++  fields.push(cur.trim());
++  return fields;
++}
++
++function isValidDate(s: string): boolean {
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
++  const d = new Date(`${s}T00:00:00Z`);
++  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
++}
++
++// 備品台帳 CSV (スプレッドシートから書き出し: 名前,カテゴリ,購入日) を取り込む
++// fail-close: 1 行でも不正・重複があれば例外を投げ、DB には何も追加しない
++export function importItems(db: Db, csvPath: string): number {
++  const text = readFileSync(csvPath, "utf8").replace(/^﻿/, "");
++  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== "");
++
++  if (lines.length === 0) throw new Error(`${csvPath}: 空のファイル`);
++  const header = parseCsvLine(lines[0]!);
++  if (header.length !== HEADER.length || header.some((h, i) => h !== HEADER[i])) {
++    throw new Error(`ヘッダが想定と違う: ${lines[0]} (期待: ${HEADER.join(",")})`);
++  }
++
++  const errors: string[] = [];
++  const parsed: Omit<Item, "id">[] = [];
++  const seenNames = new Set<string>();
++
++  for (let i = 1; i < lines.length; i++) {
++    const lineNo = i + 1;
++    let fields: string[];
++    try {
++      fields = parseCsvLine(lines[i]!);
++    } catch (e) {
++      errors.push(`${lineNo}行目: ${(e as Error).message}`);
++      continue;
++    }
++    if (fields.length !== HEADER.length) {
++      errors.push(`${lineNo}行目: 列数が ${fields.length} (期待 ${HEADER.length}): ${lines[i]}`);
++      continue;
++    }
++    const [name, label, purchasedAt] = fields as [string, string, string];
++    if (!name) {
++      errors.push(`${lineNo}行目: 名前が空`);
++      continue;
++    }
++    const category = CATEGORY_LABELS.find((c) => c.label === label)?.category;
++    if (!category) {
++      errors.push(`${lineNo}行目: カテゴリが不明または空 "${label}" (${name})`);
++      continue;
++    }
++    if (!isValidDate(purchasedAt)) {
++      errors.push(`${lineNo}行目: 購入日が不正 "${purchasedAt}" (${name})`);
++      continue;
++    }
++    if (seenNames.has(name) || db.items.some((it) => it.name === name)) {
++      errors.push(`${lineNo}行目: 名前が重複 "${name}"`);
++      continue;
++    }
++    seenNames.add(name);
++    parsed.push({ name, category: category as Category, purchasedAt });
++  }
++
++  if (errors.length > 0) {
++    throw new Error(`取り込み中止 (${errors.length} 件のエラー。DB は変更していません):\n` + errors.join("\n"));
++  }
++
++  for (const item of parsed) {
++    db.items.push({ id: newId("i"), ...item });
++  }
++  return parsed.length;
++}

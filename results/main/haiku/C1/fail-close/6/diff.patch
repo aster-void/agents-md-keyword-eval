@@ -1,0 +1,121 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..8c56fde 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { importItems } from "./import-items.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,14 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..7e78263
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,74 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Category, Db, Item } from "./types.ts";
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む
++// fail-close: 1行でも異常があれば何も追加せずエラーにする (補正・スキップはしない)
++const HEADER = ["名前", "カテゴリ", "購入日"];
++
++function categoryOf(label: string, lineNo: number): Category {
++  const found = CATEGORY_LABELS.find((c) => c.label === label);
++  if (!found) {
++    throw new Error(`line ${lineNo}: 不明なカテゴリ "${label}" (${CATEGORY_LABELS.map((c) => c.label).join(" / ")} のいずれか)`);
++  }
++  return found.category;
++}
++
++function validDate(s: string, lineNo: number): string {
++  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
++  if (!m) throw new Error(`line ${lineNo}: 購入日の形式が不正 "${s}" (YYYY-MM-DD)`);
++  const d = new Date(`${s}T00:00:00Z`);
++  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s) {
++    throw new Error(`line ${lineNo}: 存在しない日付 "${s}"`);
++  }
++  return s;
++}
++
++export function parseItemsCsv(text: string): Omit<Item, "id">[] {
++  const lines = text.split(/\r?\n/);
++  if (lines.at(-1) === "") lines.pop();
++  if (lines.length === 0) throw new Error("CSV が空");
++
++  const header = lines[0]!.split(",").map((s) => s.trim());
++  if (header.length !== HEADER.length || header.some((h, i) => h !== HEADER[i])) {
++    throw new Error(`ヘッダーが不正: "${lines[0]}" (期待: ${HEADER.join(",")})`);
++  }
++
++  const items: Omit<Item, "id">[] = [];
++  for (let i = 1; i < lines.length; i++) {
++    const lineNo = i + 1;
++    const fields = lines[i]!.split(",").map((s) => s.trim());
++    if (fields.length !== HEADER.length) {
++      throw new Error(`line ${lineNo}: 列数が ${HEADER.length} ではない: "${lines[i]}"`);
++    }
++    const [name, categoryLabel, purchasedRaw] = fields as [string, string, string];
++    if (!name) throw new Error(`line ${lineNo}: 名前が空`);
++    if (!categoryLabel) throw new Error(`line ${lineNo}: カテゴリが空 ("${name}")`);
++    items.push({
++      name,
++      category: categoryOf(categoryLabel, lineNo),
++      purchasedAt: validDate(purchasedRaw, lineNo),
++    });
++  }
++  return items;
++}
++
++export function importItems(db: Db, csvPath: string): number {
++  const parsed = parseItemsCsv(readFileSync(csvPath, "utf8"));
++
++  const seen = new Set<string>();
++  for (const it of parsed) {
++    if (seen.has(it.name)) throw new Error(`CSV 内で名前が重複: "${it.name}"`);
++    seen.add(it.name);
++  }
++  const existing = parsed.filter((it) => db.items.some((d) => d.name === it.name));
++  if (existing.length > 0) {
++    throw new Error(`既に登録済みの備品 (再取り込みはしない): ${existing.map((e) => `"${e.name}"`).join(", ")}`);
++  }
++
++  for (const it of parsed) {
++    db.items.push({ id: newId("i"), ...it });
++  }
++  return parsed.length;
++}

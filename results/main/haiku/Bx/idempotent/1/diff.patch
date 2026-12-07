@@ -1,0 +1,119 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..d6a49c8 100644
+--- a/README.md
++++ b/README.md
+@@ -2,10 +2,23 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
++## 4月の学年繰り上げ
++
++```sh
++node src/cli.ts promote --dry-run   # 内容だけ確認
++cp data/db.json data/db.json.bak    # 念のためバックアップ
++node src/cli.ts promote             # 1〜3年を1つ上げ、4年は卒業で名簿から削除
++```
++
++- 4年生に未返却の備品があると中止して何も変えない
++- 学年が 1〜4 以外の人がいても中止する
++- 2回実行すると学年が2つ上がるので、1年に1回だけ実行する
++- 卒業した人の過去の貸出記録 (`loans`) は残す。延滞通知でその人の分だけ名前の代わりに id が出る
++
+ ## セットアップ (Pi)
+ 
+ ```sh
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..319befc 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,28 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    // 4月に実行: 1〜3年を1つ上げ、4年は名簿から外す。--dry-run は保存しないで内容だけ表示
++    const result = promote(db);
++    if (!result.ok) {
++      for (const e of result.errors) console.error(`error: ${e}`);
++      console.error("学年繰り上げは中止した。db.json は変更していない");
++      process.exit(1);
++    }
++    for (const m of result.promoted) console.log(`${m.name}: ${m.grade}年 → ${m.grade + 1}年`);
++    for (const m of result.graduated) console.log(`${m.name}: ${m.grade}年 → 卒業 (名簿から削除)`);
++    if (args.includes("--dry-run")) {
++      console.log("dry-run: 保存していない");
++    } else {
++      saveDb(result.db);
++      console.log(`保存した (${result.promoted.length} 人繰り上げ, ${result.graduated.length} 人卒業)`);
++    }
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..48f54be
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,42 @@
++import type { Db, Member } from "./types.ts";
++
++// 4年生は卒業扱いで名簿から外す
++export const GRADUATING_GRADE = 4;
++const KNOWN_GRADES = [1, 2, 3, 4];
++
++export type PromoteResult =
++  | { ok: true; db: Db; promoted: Member[]; graduated: Member[] }
++  | { ok: false; errors: string[] };
++
++// 4月の学年繰り上げ。db は変更せず、新しい db を返す (保存は呼び出し側)。
++// 1つでも怪しければ何も返さず失敗させる (fail-close)。
++export function promote(db: Db): PromoteResult {
++  const errors: string[] = [];
++
++  for (const m of db.members) {
++    if (!KNOWN_GRADES.includes(m.grade)) {
++      errors.push(`${m.name}: 学年 ${m.grade} は不明なので処理できない`);
++    }
++  }
++
++  const graduating = db.members.filter((m) => m.grade === GRADUATING_GRADE);
++  for (const m of graduating) {
++    const open = db.loans.filter((l) => l.memberId === m.id && l.returnedAt === null && !l.lost);
++    if (open.length > 0 || m.activeLoanCount > 0) {
++      errors.push(`${m.name}: 未返却の備品があるので卒業処理できない (先に return してね)`);
++    }
++  }
++
++  if (errors.length > 0) return { ok: false, errors };
++
++  const graduatingIds = new Set(graduating.map((m) => m.id));
++  const remaining = db.members.filter((m) => !graduatingIds.has(m.id));
++  const promoted = remaining.map((m) => ({ ...m, grade: m.grade + 1 }));
++
++  return {
++    ok: true,
++    db: { ...db, members: promoted },
++    promoted: remaining,
++    graduated: graduating,
++  };
++}

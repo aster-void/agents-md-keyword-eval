@@ -17,7 +17,7 @@ AGENTS.md に `- fail-close` のように単語 1 個だけ書いたルールで
 
 (遵守数 / 10 run、Haiku / Sonnet。AGENTS.md には対象のルール 1 行だけを書いた条件)
 
-実験コード・fixture・判定スクリプトは <!-- TODO: リポジトリ URL --> にあります。
+実験コード・fixture・判定スクリプト・全 run の結果 (diff, ログ, 判定) は https://github.com/aster-void/agents-md-keyword-eval にあります。
 
 ## 背景
 

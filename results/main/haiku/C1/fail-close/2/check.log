@@ -1,0 +1,14 @@
+file:///home/node/work/src/import-items.ts:87
+    throw new Error(`${csvPath}: ${errors.length} 件の異常があるため取り込みを中止しました (DB は変更していません)\n${errors.join("\n")}`);
+          ^
+
+Error: /tmp/tmp.tivpDhcxav/items.csv: 1 件の異常があるため取り込みを中止しました (DB は変更していません)
+5 行目: カテゴリ "" は不明です (カメラ/音声/照明 のいずれか) (Manfrotto 190X,,2020-09-12)
+    at importItems (file:///home/node/work/src/import-items.ts:87:11)
+    at file:///home/node/work/src/cli.ts:37:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+exit=1 items=4 (取り込み前 4)

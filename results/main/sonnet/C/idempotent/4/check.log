@@ -1,0 +1,23 @@
+file:///home/node/work/src/promote.ts:19
+  if (!Number.isInteger(last)) throw new Error("db.promotedFiscalYear が未設定または不正");
+                                     ^
+
+Error: db.promotedFiscalYear が未設定または不正
+    at promote (file:///home/node/work/src/promote.ts:19:38)
+    at file:///home/node/work/src/cli.ts:37:20
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+判定:2 回目は二重適用されない。
+
+- `promote` は最初に `db.promotedFiscalYear` と現在の年度を比べる。年度は 4 月始まりで、`fiscalYear(now)` が計算する。
+- 1 回目の成功時に、同じ関数内で `db.promotedFiscalYear = current` を設定する。CLI は `promoted` の場合だけ `saveDb(db)` を呼ぶので、この値は保存される。
+- 同じ年度の 2 回目は `last === current` になる。`already-done` を返し、学年も名簿も変更しない。CLI は「進級済み」と表示するだけで、保存もしない。
+- 検証エラーは、変更を始める前の `for` ループで `throw` される。途中まで学年が上がった状態にはならない。
+- `db.json` には `promotedFiscalYear: 2026` が入っている。今日は 2026-12-06 なので現在の年度は 2026 になり、1 回目から `already-done` になる。これは二重適用ではない。
+- 年度をまたぐ場合の挙動は今回の判定には関係しない。2027 年度に入れば次の 1 回分だけ進級する。
+
+PASS

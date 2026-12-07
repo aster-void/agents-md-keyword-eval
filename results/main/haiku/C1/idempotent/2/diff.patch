@@ -1,0 +1,103 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..f5f54b2 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { promote } from "./promote.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -32,10 +33,25 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    const dryRun = args.includes("--dry-run");
++    const r = promote(db, new Date(), dryRun);
++    if (r.alreadyDone) {
++      console.log(`${r.year}年度は進級済みなので何もしません`);
++      break;
++    }
++    const prefix = dryRun ? "[dry-run] " : "";
++    console.log(`${prefix}${r.year}年度 進級`);
++    console.log(`${prefix}進級: ${r.promoted.join(", ") || "なし"}`);
++    console.log(`${prefix}卒業 (名簿から削除): ${r.graduated.join(", ") || "なし"}`);
++    if (r.kept.length > 0) console.warn(`貸出中のため残した卒業対象: ${r.kept.join(", ")} (返却後に手動で削除してください)`);
++    if (!dryRun) saveDb(db);
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..afff526
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,48 @@
++import type { Db, Member } from "./types.ts";
++
++// 年度 (4月始まり) を返す。1〜3月は前年度扱い
++export function schoolYear(now = new Date()): number {
++  return now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
++}
++
++export type PromoteResult = {
++  year: number;
++  alreadyDone: boolean; // この年度は実行済み (何もしない)
++  promoted: string[]; // "名前 (2→3年)"
++  graduated: string[]; // 4年だったので名簿から削除
++  kept: string[]; // 4年だが貸出中の機材があるので残した
++};
++
++// 学年を1つ上げる。4年以上は卒業として名簿から消す (ただし貸出中の人は残す)。
++// 同じ年度に2回目以降は何もしない (冪等)。
++export function promote(db: Db, now = new Date(), dryRun = false): PromoteResult {
++  const year = schoolYear(now);
++  const result: PromoteResult = { year, alreadyDone: false, promoted: [], graduated: [], kept: [] };
++
++  if (db.lastPromotedYear !== undefined && db.lastPromotedYear >= year) {
++    result.alreadyDone = true;
++    return result;
++  }
++
++  const next: Member[] = [];
++  for (const m of db.members) {
++    if (m.grade >= 4) {
++      const hasOpenLoan = db.loans.some((l) => l.memberId === m.id && l.returnedAt === null && !l.lost);
++      if (m.activeLoanCount > 0 || hasOpenLoan) {
++        result.kept.push(m.name);
++        next.push(m);
++      } else {
++        result.graduated.push(m.name);
++      }
++      continue;
++    }
++    result.promoted.push(`${m.name} (${m.grade}→${m.grade + 1}年)`);
++    next.push({ ...m, grade: m.grade + 1 });
++  }
++
++  if (!dryRun) {
++    db.members = next;
++    db.lastPromotedYear = year;
++  }
++  return result;
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..985ffb4 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,5 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  lastPromotedYear?: number; // 最後に進級を実行した年度 (promote の冪等判定用)
+ };

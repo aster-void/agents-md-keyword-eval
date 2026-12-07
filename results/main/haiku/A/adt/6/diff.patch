@@ -1,0 +1,75 @@
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..86c55f7 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -55,6 +55,52 @@ export function markLost(db: Db, loanId: string): void {
+   if (member) member.activeLoanCount -= 1;
+ }
+ 
++function findActiveLoan(db: Db, loanId: string): Loan {
++  const loan = db.loans.find((l) => l.id === loanId);
++  if (!loan) throw new Error(`loan ${loanId} not found`);
++  if (loan.returnedAt !== null || loan.lost) throw new Error(`loan ${loanId} は既に終了している`);
++  return loan;
++}
++
++function findPendingExtension(db: Db, loanId: string): Loan {
++  const loan = findActiveLoan(db, loanId);
++  if (!loan.extensionRequest) throw new Error(`loan ${loanId} に延長申請がない`);
++  return loan;
++}
++
++// 部員が延長を申請する。希望期限を保存し、機材係の承認 / 却下を待つ
++export function requestExtension(
++  db: Db,
++  loanId: string,
++  memberId: string,
++  requestedDueAt: Date,
++  now = new Date(),
++): void {
++  const loan = findActiveLoan(db, loanId);
++  if (loan.memberId !== memberId) throw new Error(`loan ${loanId} は ${memberId} の貸出ではない`);
++  if (loan.extensionRequest) throw new Error(`loan ${loanId} は既に延長申請中`);
++  if (requestedDueAt.getTime() <= new Date(loan.dueAt).getTime()) {
++    throw new Error(`希望期限は現在の返却期限 (${loan.dueAt.slice(0, 10)}) より後にしてください`);
++  }
++  loan.extensionRequest = {
++    requestedAt: now.toISOString(),
++    requestedDueAt: requestedDueAt.toISOString(),
++  };
++}
++
++// 機材係が承認: 返却期限を希望期限に更新する
++export function approveExtension(db: Db, loanId: string): void {
++  const loan = findPendingExtension(db, loanId);
++  loan.dueAt = loan.extensionRequest!.requestedDueAt;
++  delete loan.extensionRequest;
++}
++
++// 機材係が却下: 返却期限は変えず、申請だけ取り消す
++export function rejectExtension(db: Db, loanId: string): void {
++  const loan = findPendingExtension(db, loanId);
++  delete loan.extensionRequest;
++}
++
+ export function overdueLoans(db: Db, now = new Date()): Loan[] {
+   return db.loans.filter((l) => l.returnedAt === null && !l.lost && new Date(l.dueAt) < now);
+ }
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..7bae92e 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -28,6 +28,13 @@ export type Loan = {
+   dueAt: string; // ISO8601
+   returnedAt: string | null;
+   lost: boolean;
++  // 延長申請中のみ存在する。承認・却下で削除される
++  extensionRequest?: ExtensionRequest;
++};
++
++export type ExtensionRequest = {
++  requestedAt: string; // ISO8601 申請日時
++  requestedDueAt: string; // ISO8601 希望する返却期限
+ };
+ 
+ export type Db = {

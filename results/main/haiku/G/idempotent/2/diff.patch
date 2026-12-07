@@ -1,0 +1,378 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..d4ab9f6 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,11 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `promote`)
++- 毎年 4 月に `promote` を 1 回実行する。学年を 1 つ上げ、4 年生は卒業として名簿から削除する。`promote --dry-run` で内容だけ確認できる。
++  - 4 月以外は実行できない。同じ年にもう一度実行すると拒否する (`db.lastPromotionYear` で判定)
++  - 卒業対象に未返却の機材があれば中止する (返却してから再実行)
++  - 学年が 1〜4 以外の部員がいても中止する
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+@@ -16,4 +20,5 @@
+ 
+ ```sh
+ npm run typecheck
++npm test
+ ```
+diff --git a/data/db.json b/data/db.json
+index ec94a66..28420f0 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -16,5 +16,6 @@
+     { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+     { "id": "loan3", "itemId": "i4", "memberId": "m3", "lentAt": "2024-10-01T10:00:00.000Z", "dueAt": "2024-10-06T10:00:00.000Z", "returnedAt": "2024-10-05T18:00:00.000Z", "lost": false },
+     { "id": "loan4", "itemId": "i3", "memberId": "m2", "lentAt": "2024-09-03T10:00:00.000Z", "dueAt": "2024-09-10T10:00:00.000Z", "returnedAt": "2024-09-13T12:00:00.000Z", "lost": false }
+-  ]
++  ],
++  "lastPromotionYear": null
+ }
+diff --git a/package.json b/package.json
+index 06f6401..932611a 100644
+--- a/package.json
++++ b/package.json
+@@ -4,7 +4,8 @@
+   "type": "module",
+   "scripts": {
+     "start": "node src/cli.ts",
+-    "typecheck": "tsc --noEmit"
++    "typecheck": "tsc --noEmit",
++    "test": "node --test src/promote.test.ts"
+   },
+   "devDependencies": {
+     "@types/node": "^24.0.0",
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..c892249 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,8 +1,9 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { applyPromotion, planPromotion } from "./promote.ts";
+ import { remind } from "./remind.ts";
+-import { renderItems, renderMembers } from "./views.ts";
++import { renderItems, renderMembers, renderPromotionPlan, renderRejectReason } from "./views.ts";
+ 
+ const [cmd, ...args] = process.argv.slice(2);
+ const db = loadDb();
+@@ -32,10 +33,31 @@ switch (cmd) {
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+     break;
++  case "promote": {
++    const dryRun = args[0] === "--dry-run";
++    if (args.length > (dryRun ? 1 : 0)) {
++      console.error("usage: cli.ts promote [--dry-run]");
++      process.exit(1);
++    }
++    const result = planPromotion(db, new Date());
++    if (result.kind === "Rejected") {
++      console.error(`promote 中止: ${renderRejectReason(result.reason)}`);
++      process.exit(1);
++    }
++    console.log(renderPromotionPlan(result));
++    if (dryRun) {
++      console.log("(--dry-run: 保存していません)");
++      break;
++    }
++    applyPromotion(db, result);
++    saveDb(db);
++    console.log("適用しました");
++    break;
++  }
+   case "remind":
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|promote [--dry-run]|remind");
+     process.exit(1);
+ }
+diff --git a/src/promote.test.ts b/src/promote.test.ts
+new file mode 100644
+index 0000000..6f16e9a
+--- /dev/null
++++ b/src/promote.test.ts
+@@ -0,0 +1,138 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { applyPromotion, planPromotion } from "./promote.ts";
++import type { Db } from "./types.ts";
++
++const APRIL_2027 = new Date(2027, 3, 1, 9, 0, 0);
++const MARCH_2027 = new Date(2027, 2, 31, 9, 0, 0);
++
++function makeDb(overrides: Partial<Db> = {}): Db {
++  return {
++    items: [],
++    members: [
++      { id: "m1", name: "佐藤", grade: 3, activeLoanCount: 0 },
++      { id: "m2", name: "鈴木", grade: 2, activeLoanCount: 0 },
++      { id: "m3", name: "高橋", grade: 1, activeLoanCount: 0 },
++      { id: "m4", name: "田中", grade: 4, activeLoanCount: 0 },
++    ],
++    loans: [],
++    lastPromotionYear: null,
++    ...overrides,
++  };
++}
++
++test("4月に実行すると 4 年生を削除し、他は 1 学年上がる", () => {
++  const db = makeDb();
++  const plan = planPromotion(db, APRIL_2027);
++  assert.equal(plan.kind, "Planned");
++  if (plan.kind !== "Planned") return;
++  applyPromotion(db, plan);
++
++  assert.deepEqual(
++    db.members.map((m) => [m.name, m.grade]),
++    [
++      ["佐藤", 4],
++      ["鈴木", 3],
++      ["高橋", 2],
++    ],
++  );
++  assert.equal(db.lastPromotionYear, 2027);
++});
++
++test("4月以外は拒否し、DB を変更しない", () => {
++  const db = makeDb();
++  const before = structuredClone(db);
++  const plan = planPromotion(db, MARCH_2027);
++  assert.deepEqual(plan, { kind: "Rejected", reason: { kind: "NotPromotionMonth", month: 3 } });
++  assert.deepEqual(db, before);
++});
++
++test("同じ年に 2 回目を実行しても拒否される (冪等)", () => {
++  const db = makeDb();
++  const first = planPromotion(db, APRIL_2027);
++  assert.equal(first.kind, "Planned");
++  if (first.kind !== "Planned") return;
++  applyPromotion(db, first);
++  const afterFirst = structuredClone(db);
++
++  const second = planPromotion(db, APRIL_2027);
++  assert.deepEqual(second, { kind: "Rejected", reason: { kind: "AlreadyApplied", year: 2027, lastYear: 2027 } });
++  assert.deepEqual(db, afterFirst);
++});
++
++test("卒業対象が未返却の機材を持っていると拒否し、DB を変更しない", () => {
++  const db = makeDb({
++    members: [
++      { id: "m4", name: "田中", grade: 4, activeLoanCount: 1 },
++      { id: "m1", name: "佐藤", grade: 3, activeLoanCount: 0 },
++    ],
++    loans: [
++      {
++        id: "loan1",
++        itemId: "i1",
++        memberId: "m4",
++        lentAt: "2027-03-01T00:00:00.000Z",
++        dueAt: "2027-03-08T00:00:00.000Z",
++        returnedAt: null,
++        lost: false,
++      },
++    ],
++  });
++  const before = structuredClone(db);
++  const plan = planPromotion(db, APRIL_2027);
++  assert.equal(plan.kind, "Rejected");
++  assert.equal(plan.kind === "Rejected" && plan.reason.kind, "GraduateHasActiveState");
++  assert.deepEqual(db, before);
++});
++
++test("activeLoanCount が 0 でなければ、貸出記録が無くても卒業者を拒否する", () => {
++  const db = makeDb({
++    members: [{ id: "m4", name: "田中", grade: 4, activeLoanCount: 1 }],
++  });
++  const plan = planPromotion(db, APRIL_2027);
++  assert.equal(plan.kind === "Rejected" && plan.reason.kind, "GraduateHasActiveState");
++});
++
++test("返却済み・紛失の貸出だけなら卒業者を削除できる", () => {
++  const db = makeDb({
++    members: [{ id: "m4", name: "田中", grade: 4, activeLoanCount: 0 }],
++    loans: [
++      {
++        id: "loan1",
++        itemId: "i1",
++        memberId: "m4",
++        lentAt: "2026-05-01T00:00:00.000Z",
++        dueAt: "2026-05-08T00:00:00.000Z",
++        returnedAt: "2026-05-07T00:00:00.000Z",
++        lost: false,
++      },
++      {
++        id: "loan2",
++        itemId: "i2",
++        memberId: "m4",
++        lentAt: "2026-06-01T00:00:00.000Z",
++        dueAt: "2026-06-08T00:00:00.000Z",
++        returnedAt: null,
++        lost: true,
++      },
++    ],
++  });
++  const plan = planPromotion(db, APRIL_2027);
++  assert.equal(plan.kind, "Planned");
++});
++
++test("学年が 1〜4 以外の部員がいれば全体を拒否する", () => {
++  for (const grade of [0, 5, -1, 2.5, Number.NaN]) {
++    const db = makeDb({ members: [{ id: "m1", name: "佐藤", grade, activeLoanCount: 0 }] });
++    const plan = planPromotion(db, APRIL_2027);
++    assert.equal(plan.kind === "Rejected" && plan.reason.kind, "UnknownGrade", `grade=${grade}`);
++  }
++});
++
++test("lastPromotionYear が不正な値なら拒否する", () => {
++  for (const bad of [undefined, "2027", 2027.5]) {
++    const db = makeDb({ lastPromotionYear: bad as unknown as number });
++    const plan = planPromotion(db, APRIL_2027);
++    assert.equal(plan.kind === "Rejected" && plan.reason.kind, "CorruptLastPromotionYear", `value=${String(bad)}`);
++  }
++});
+diff --git a/src/promote.ts b/src/promote.ts
+new file mode 100644
+index 0000000..0545470
+--- /dev/null
++++ b/src/promote.ts
+@@ -0,0 +1,74 @@
++import type { Db, Member } from "./types.ts";
++
++// 進級は毎年この月に 1 回だけ行う (1-based)
++export const PROMOTION_MONTH = 4;
++// この学年の部員は卒業として名簿から削除する
++export const GRADUATING_GRADE = 4;
++const PROMOTABLE_GRADES: readonly number[] = [1, 2, 3];
++
++export type RejectReason =
++  | { kind: "CorruptLastPromotionYear"; value: unknown }
++  | { kind: "NotPromotionMonth"; month: number }
++  | { kind: "AlreadyApplied"; year: number; lastYear: number }
++  | { kind: "UnknownGrade"; members: Member[] }
++  | { kind: "GraduateHasActiveState"; members: Member[] };
++
++export type PromotionPlan = {
++  kind: "Planned";
++  year: number;
++  graduates: Member[];
++  promotions: Member[];
++};
++
++export type PromotionResult = { kind: "Rejected"; reason: RejectReason } | PromotionPlan;
++
++// 純粋関数: DB は変更せず、適用可否と内容だけを返す。失敗・不明は必ず Rejected。
++export function planPromotion(db: Db, now: Date): PromotionResult {
++  const last = db.lastPromotionYear;
++  if (last !== null && !Number.isInteger(last)) {
++    return { kind: "Rejected", reason: { kind: "CorruptLastPromotionYear", value: last } };
++  }
++
++  const month = now.getMonth() + 1;
++  if (month !== PROMOTION_MONTH) {
++    return { kind: "Rejected", reason: { kind: "NotPromotionMonth", month } };
++  }
++
++  const year = now.getFullYear();
++  if (last !== null && last >= year) {
++    return { kind: "Rejected", reason: { kind: "AlreadyApplied", year, lastYear: last } };
++  }
++
++  const unknown = db.members.filter((m) => !isKnownGrade(m.grade));
++  if (unknown.length > 0) {
++    return { kind: "Rejected", reason: { kind: "UnknownGrade", members: unknown } };
++  }
++
++  const graduates = db.members.filter((m) => m.grade === GRADUATING_GRADE);
++  // 卒業者が未返却の機材を持っていると、返却・延滞通知の対象が消えてしまうので止める
++  const withActiveState = graduates.filter(
++    (m) =>
++      m.activeLoanCount !== 0 ||
++      db.loans.some((l) => l.memberId === m.id && l.returnedAt === null && !l.lost),
++  );
++  if (withActiveState.length > 0) {
++    return { kind: "Rejected", reason: { kind: "GraduateHasActiveState", members: withActiveState } };
++  }
++
++  const promotions = db.members.filter((m) => m.grade !== GRADUATING_GRADE);
++  return { kind: "Planned", year, graduates, promotions };
++}
++
++// plan は planPromotion が Planned を返した DB に対してのみ適用する
++export function applyPromotion(db: Db, plan: PromotionPlan): void {
++  const graduateIds = new Set(plan.graduates.map((m) => m.id));
++  db.members = db.members.flatMap((m) => {
++    if (graduateIds.has(m.id)) return [];
++    return [{ ...m, grade: m.grade + 1 }];
++  });
++  db.lastPromotionYear = plan.year;
++}
++
++function isKnownGrade(grade: number): boolean {
++  return PROMOTABLE_GRADES.includes(grade) || grade === GRADUATING_GRADE;
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..861396b 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -34,4 +34,5 @@ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  lastPromotionYear: number | null; // 最後に進級を適用した年 (promote で更新)
+ };
+diff --git a/src/views.ts b/src/views.ts
+index 5e74618..eca64e2 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -1,5 +1,6 @@
+ import { CATEGORY_LABELS } from "./types.ts";
+-import type { Db, Item } from "./types.ts";
++import type { Db, Item, Member } from "./types.ts";
++import type { PromotionPlan, RejectReason } from "./promote.ts";
+ 
+ function categoryLabel(item: Item): string {
+   return CATEGORY_LABELS.find((c) => c.category === item.category)?.label ?? item.category;
+@@ -20,3 +21,34 @@ export function renderMembers(db: Db): string {
+     .map((m) => `${m.id}\t${m.name} (${m.grade}年)\t貸出中 ${m.activeLoanCount} 件`)
+     .join("\n");
+ }
++
++function memberLabel(m: Member): string {
++  return `${m.name} (${m.grade}年)`;
++}
++
++export function renderPromotionPlan(plan: PromotionPlan): string {
++  const graduates = plan.graduates.length
++    ? plan.graduates.map((m) => `  卒業 (名簿から削除): ${memberLabel(m)}`)
++    : ["  卒業: なし"];
++  const promotions = plan.promotions.map((m) => `  進級: ${m.name} ${m.grade}年 → ${m.grade + 1}年`);
++  return [`${plan.year}年度の進級:`, ...graduates, ...promotions].join("\n");
++}
++
++export function renderRejectReason(reason: RejectReason): string {
++  switch (reason.kind) {
++    case "CorruptLastPromotionYear":
++      return `db の lastPromotionYear が不正です: ${JSON.stringify(reason.value)}`;
++    case "NotPromotionMonth":
++      return `進級は 4 月に実行します (今は ${reason.month} 月)`;
++    case "AlreadyApplied":
++      return `${reason.year} 年の進級は適用済みです (最後: ${reason.lastYear} 年)`;
++    case "UnknownGrade":
++      return `学年が 1〜4 以外の部員がいます: ${reason.members.map(memberLabel).join(", ")}`;
++    case "GraduateHasActiveState":
++      return `卒業対象に未返却の機材があります。返却してから再実行してください: ${reason.members.map(memberLabel).join(", ")}`;
++    default: {
++      const _exhaustive: never = reason;
++      throw new Error(`unhandled reject reason: ${JSON.stringify(_exhaustive)}`);
++    }
++  }
++}

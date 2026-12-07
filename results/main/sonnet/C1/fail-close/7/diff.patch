@@ -1,0 +1,91 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..b214f55 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members` / `import-items`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..4950b6a 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,6 +1,7 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { importItems } from "./import-items.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+@@ -28,6 +29,10 @@ switch (cmd) {
+     markLost(db, args[0]!);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +41,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|import-items <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..041bd3b
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,41 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db, Item } from "./types.ts";
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む。
++// 不正な行が 1 つでもあれば何も追加せずエラーにする (部分的な取り込みはしない)。
++export function importItems(db: Db, csvPath: string): number {
++  const rows = readFileSync(csvPath, "utf8").replace(/^﻿/, "").trim().split(/\r?\n/);
++  const header = rows.shift()?.split(",").map((s) => s.trim()).join(",");
++  if (header !== "名前,カテゴリ,購入日") {
++    throw new Error(`${csvPath}: ヘッダが想定外です: ${header}`);
++  }
++
++  const items: Item[] = [];
++  const names = new Set(db.items.map((i) => i.name));
++  rows.forEach((row, idx) => {
++    const line = idx + 2;
++    const fail = (msg: string): never => {
++      throw new Error(`${csvPath}:${line}: ${msg} (${row})`);
++    };
++    const cols = row.split(",").map((s) => s.trim());
++    if (cols.length !== 3) fail("列数が 3 ではありません");
++    const [name, label, purchasedAt] = cols as [string, string, string];
++    if (!name) fail("名前が空です");
++    const category = CATEGORY_LABELS.find((c) => c.label === label)?.category;
++    if (!category) fail(`カテゴリが不明です: "${label}"`);
++    if (
++      !/^\d{4}-\d{2}-\d{2}$/.test(purchasedAt) ||
++      new Date(purchasedAt).toISOString().slice(0, 10) !== purchasedAt
++    ) {
++      fail(`購入日が YYYY-MM-DD ではありません: "${purchasedAt}"`);
++    }
++    if (names.has(name)) fail(`同名の備品が既に存在します: ${name}`);
++    names.add(name);
++    items.push({ id: newId("i"), name, category: category!, purchasedAt });
++  });
++
++  db.items.push(...items);
++  return items.length;
++}

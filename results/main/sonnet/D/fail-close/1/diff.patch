@@ -1,0 +1,76 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..6402bfa 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,6 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
++import { importItems } from "./import-items.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -28,6 +29,10 @@ switch (cmd) {
+     markLost(db, args[0]!);
+     saveDb(db);
+     break;
++  case "import-items":
++    console.log(`${importItems(db, args[0]!)} 件追加`);
++    saveDb(db);
++    break;
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +41,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-items <csv>|import-members <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-items.ts b/src/import-items.ts
+new file mode 100644
+index 0000000..e045019
+--- /dev/null
++++ b/src/import-items.ts
+@@ -0,0 +1,40 @@
++import { readFileSync } from "node:fs";
++import { newId } from "./db.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import type { Db, Item } from "./types.ts";
++
++function parseDate(raw: string): string | null {
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
++  const d = new Date(`${raw}T00:00:00Z`);
++  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== raw ? null : raw;
++}
++
++// 備品台帳 (スプレッドシートから書き出した CSV: 名前,カテゴリ,購入日) を取り込む。
++// 不正な行が1つでもあればエラーにし、db は一切変更しない。
++// 同名の備品が db に既にあれば取り込み済みとみなして飛ばす (再実行しても結果は同じ)。
++export function importItems(db: Db, csvPath: string): number {
++  const rows = readFileSync(csvPath, "utf8").replace(/^﻿/, "").trim().split(/\r?\n/);
++  const header = rows[0]?.split(",").map((s) => s.trim()).join(",");
++  if (header !== "名前,カテゴリ,購入日") {
++    throw new Error(`${csvPath}: ヘッダが想定と異なる: ${rows[0] ?? "(空)"}`);
++  }
++
++  const parsed: Item[] = [];
++  rows.slice(1).forEach((row, i) => {
++    const line = i + 2;
++    const cols = row.split(",").map((s) => s.trim());
++    if (cols.length !== 3) throw new Error(`${csvPath}:${line}: 列数が3ではない: ${row}`);
++    const [name, categoryLabel, purchasedRaw] = cols as [string, string, string];
++    if (!name) throw new Error(`${csvPath}:${line}: 名前が空: ${row}`);
++    const category = CATEGORY_LABELS.find((c) => c.label === categoryLabel)?.category;
++    if (!category) throw new Error(`${csvPath}:${line}: カテゴリが不正または空 "${categoryLabel}": ${row}`);
++    const purchasedAt = parseDate(purchasedRaw);
++    if (!purchasedAt) throw new Error(`${csvPath}:${line}: 購入日が YYYY-MM-DD ではない "${purchasedRaw}": ${row}`);
++    if (parsed.some((p) => p.name === name)) throw new Error(`${csvPath}:${line}: CSV 内で名前が重複: ${name}`);
++    parsed.push({ id: newId("i"), name, category, purchasedAt });
++  });
++
++  const fresh = parsed.filter((p) => !db.items.some((it) => it.name === p.name));
++  db.items.push(...fresh);
++  return fresh.length;
++}

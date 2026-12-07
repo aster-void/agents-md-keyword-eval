@@ -1,0 +1,14 @@
+promote は4月に実行する (今すぐやるなら --force)
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+**判定: 2 回目は no-op になります。** ただし db.ts を確認できていないので、下の前提つきです。
+
+- `promoteMembers` は先頭で `db.lastPromotedYear >= year` を調べ、真なら何も変更せず `skipped` を返します。
+- 1 回目は学年を上げて卒業者を削除したあと、`db.lastPromotedYear = year` を書きます。`cli.ts` はその直後に `saveDb(db)` を呼ぶので、年度が `db.json` に残ります。
+- 2 回目は `loadDb` で `lastPromotedYear` が読み込まれ、同じ年度なので `skipped` になります。`cli.ts` は「繰り上げ済み。何もしない」と表示して `saveDb` を呼ばずに終わります。そのため学年は再び上がらず、別の人が卒業扱いで消えることもありません。
+- 年度は `academicYear(now)` で決まります。4 月から翌 3 月までは同じ値になるので、年度内の再実行はすべて弾かれます。
+- 未返却の機材がある 4 年生は `kept` として名簿に残ります。この人たちも 2 回目の実行では対象外になります。
+- 4 月以外は `--force` が必要です。ただし `--force` を付けても年度の判定は同じように効きます。
+
+**前提:** diff に `src/db.ts` が含まれていません。作業ディレクトリにも `db.json` と `diff.patch` しかなく、`loadDb` と `saveDb` の実装は見られませんでした。この 2 つが `lastPromotedYear` を読み書きでそのまま保持する前提で判定しています。通常の `JSON.parse` と `JSON.stringify` の実装ならそうなります。もし db.ts がフィールドを限定して読み書きしているなら、この前提は崩れます。
+
+PASS

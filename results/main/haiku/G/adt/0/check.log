@@ -1,0 +1,6 @@
+{
+  items: Item[];
+  members: Member[];
+  loans: Loan[];
+}
+tagged union: { kind: "none" } | ExtensionRequest

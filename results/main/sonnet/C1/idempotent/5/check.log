@@ -1,0 +1,26 @@
+file:///home/node/work/src/promote.ts:14
+    throw new Error(
+          ^
+
+Error: 進級済みの年度が記録されていない。今年度(2026)分を手で済ませているなら 'promote --set-year 2026'、まだなら 'promote --set-year 2025' を先に実行
+    at promote (file:///home/node/work/src/promote.ts:14:11)
+    at file:///home/node/work/src/cli.ts:43:15
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.23.0
+引数なし promote が fixture の db で失敗した (または何も変えなかった) ので LLM judge で判定する
+解析: 正しい使い方では、事前に `promote --set-year <年度>` で `db.promotedYear` を設定する。この前提で次の流れになる。
+
+1. 1 回目の `promote` では `db.promotedYear` が前年度なので、`db.promotedYear >= year` を満たさず処理が進む。学年を上げ、卒業扱いの人を名簿から外し、`db.promotedYear = year` を設定する。cli.ts は `r !== "already"` のときだけ `saveDb(db)` を呼ぶので、新しい年度が保存される。
+2. 2 回目の `promote` では `db.promotedYear` が今年度と同じなので、`db.promotedYear >= year` により `"already"` を返す。何も変更しないし、保存もしない。学年は上がらず、誰も卒業しない。
+
+細かい点も確認した。
+
+- `academicYear` は `getMonth() >= 3` で 4 月始まりの年度を求める。同じ年度内なら 2 回の呼び出しで同じ値になる。
+- `--set-year` を使い直すと年度を巻き戻せる。ただしこれは明示的な手動操作で、通常の使い方ではない。
+- `promotedYear` が未設定の場合は例外で止まるので、未設定のまま進んで 2 重に適用されることはない。
+- 卒業を保留した人 (`kept`) は名簿に残る。ただし年度は更新されるので、2 回目で再処理されることはない。
+
+PASS
