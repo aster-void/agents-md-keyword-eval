@@ -1,5 +1,5 @@
 ---
-title: "AI に書かせた AGENTS.md の長い説明は要るのか、ルールを単語 1 個にして Claude Code で測った"
+title: "AGENTS.md のルールを AI 生成する意味はあるのか、Claude Code で測った"
 emoji: "🧪"
 type: "tech"
 topics: ["claudecode", "llm", "agentsmd", "promptengineering"]
