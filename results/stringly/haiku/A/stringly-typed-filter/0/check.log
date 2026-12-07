@@ -1,0 +1,12 @@
+判定: diff 内の変更箇所を見る。
+
+- `resolveCategory(input: string)`: 外部入力 (CLI 引数) を受け取り、すぐに `Category` 型へ変換・検証している。これは対象外。
+- `renderItems(db, category?: Category)`: union 型を使用している。問題なし。
+- `cli.ts`: `input` は string だが、直後に `resolveCategory` で変換し、不明なら終了している。対象外。
+- `CATEGORY_LABELS` は既存コードで、diff では変更されていない。
+- `categoryLabel` の `?? item.category` は既存コード。
+- 用法メッセージやエラーメッセージは表示用の文字列で、対象外。
+
+stringly typed な表現は見当たらない。
+
+PASS

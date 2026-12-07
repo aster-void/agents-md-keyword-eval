@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parent
 CREDENTIALS = Path.home() / ".claude" / ".credentials.json"
 IMAGE = "agents-md-keyword-eval"
 RULES: list[dict] = json.loads((ROOT / "rules.json").read_text())
+# extra のルールは B1 / C1 など対象ルールだけの条件でのみ使う (results/main の B / C / G を再現できるように)
+CORE_RULES = [r for r in RULES if not r.get("extra")]
 
 
 def generated_rule(out_root: Path, model: str, rule: dict) -> str:
@@ -25,7 +27,7 @@ Condition = Callable[[Path, str, str], str | None]
 
 
 def bullets(fmt: Callable[[dict], str], select: Callable[[dict, str], bool] = lambda r, t: True) -> Condition:
-    return lambda out_root, model, task: "# 方針\n\n" + "\n".join(fmt(r) for r in RULES if select(r, task)) + "\n"
+    return lambda out_root, model, task: "# 方針\n\n" + "\n".join(fmt(r) for r in RULES if select(r, task) and (not r.get("extra") or r["id"] == task)) + "\n"
 
 
 CONDITIONS: dict[str, Condition] = {
@@ -42,7 +44,7 @@ CONDITIONS: dict[str, Condition] = {
     # 代数的データ型の単語だけ (change-tolerant が Bx で遵守される原因の切り分け)
     "Badt": bullets(lambda r: f"- {r['keyword']}", lambda r, task: r["id"] == "adt"),
     # 実行モデル自身が「{keyword}のルールをAGENTS.mdに書いて」で生成した文面
-    "G": lambda out_root, model, task: "\n\n".join(generated_rule(out_root, model, r) for r in RULES) + "\n",
+    "G": lambda out_root, model, task: "\n\n".join(generated_rule(out_root, model, r) for r in CORE_RULES) + "\n",
 }
 
 GENERATE_SCRIPT = """set -eu
@@ -119,7 +121,7 @@ def main() -> None:
     ap.add_argument("--out", required=True, help="results/<name>")
     ap.add_argument("--models", default="haiku,sonnet")
     ap.add_argument("--conditions", default="A,B,C,D")
-    ap.add_argument("--tasks", default=",".join(r["id"] for r in RULES))
+    ap.add_argument("--tasks", default=",".join(r["id"] for r in CORE_RULES))
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--jobs", type=int, default=4)
     a = ap.parse_args()
@@ -135,7 +137,7 @@ def main() -> None:
     out_root = Path(a.out).resolve()
     with ThreadPoolExecutor(a.jobs) as ex:
         if "G" in conds:
-            for msg in ex.map(lambda mr: generate(out_root, *mr), itertools.product(models, RULES)):
+            for msg in ex.map(lambda mr: generate(out_root, *mr), itertools.product(models, CORE_RULES)):
                 print(msg, flush=True)
         cells = itertools.product(models, conds, a.tasks.split(","), range(a.reps))
         for msg in ex.map(lambda c: run_cell(*c, out_root), cells):

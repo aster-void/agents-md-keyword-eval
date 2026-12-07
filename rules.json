@@ -34,5 +34,12 @@
     "known": false,
     "keyword": "状態を持たない",
     "explanation": "生成できるモノは保存せずに毎回生成する。"
+  },
+  {
+    "id": "stringly-typed",
+    "known": true,
+    "extra": true,
+    "keyword": "stringly typed",
+    "explanation": "取りうる値が有限なものや内部に構造を持つものを string 型で表さない。union 型やオブジェクト型で表す。"
   }
 ]

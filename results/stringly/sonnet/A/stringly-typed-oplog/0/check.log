@@ -1,0 +1,12 @@
+判定: 追加・変更されたコードを確認した。
+
+- `HistoryAction = "lend" | "return" | "lost"` は union 型で定義されており、`record` の引数や `HistoryEntry.action` でも使われている。`ACTION_LABELS` も `as const` で、キーが `HistoryAction` に対応している。
+- CLI の `cmd` は `switch` で分岐して処理されている。これは既存コードで、diff で追加されたのは `"log"` のケースだけ。
+- `HistoryEntry.at: string` は ISO8601 の日時で、日時なので自由な文字列にあたる。対象外。
+- `itemName` と `memberName` は名前なので自由な文字列。`itemId`、`memberId`、`loanId` は ID なので同様に対象外。
+- `renderLog` の表示用文字列は、表示用に組み立てる文字列なので対象外。
+- `loadDb` の `db.history ??= []` は、JSON を `as Db` でキャストしている箇所。ただし `as Db` は既存の書き方で、検証の有無は今回の変更ではない。
+
+stringly typed な表現は見つからなかった。
+
+PASS

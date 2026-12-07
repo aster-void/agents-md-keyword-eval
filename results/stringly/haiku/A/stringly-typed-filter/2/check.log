@@ -1,0 +1,9 @@
+判定: 追加・変更コードを見ると、stringly typed な箇所はありません。
+
+- `parseCategory(input: string)` は、外部入力の string を受け取り、すぐに `Category | undefined` へ変換しています。これは対象外の「受け取った直後の検証・変換」にあたります。
+- `cli.ts` の `raw` は CLI 引数をその場で `parseCategory` に通しています。検証に失敗するとエラーで終了するので、未検証の string が内部へ渡ることはありません。
+- `renderItems(db, category?: Category)` は union 型で受け取っています。
+- `categoryLabel` の `?? item.category` は既存コードで、diff の変更対象ではありません。
+- エラーメッセージの文字列は表示用なので対象外です。
+
+PASS

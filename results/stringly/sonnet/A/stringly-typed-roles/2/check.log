@@ -1,0 +1,10 @@
+判定: stringly typed な箇所を確認した。
+
+- `Role` は union 型で、`ROLE_LABELS` も `Record<Role, string>` なので問題ない。
+- `markLost` の `byMemberId: string` は部員 ID なので、自由な文字列として扱える。
+- CLI の `--by` は外部入力だが、そのまま ID として使い、`markLost` 内で部員の存在確認をしている。これは検証にあたる。
+- `by.role ?? "none"` は、既存データに `role` が無い場合の補完で、型としては `Role` のままである。
+- `LOST_ROLES` は `Role[]` で型付けされている。
+- `usage` やエラーメッセージは表示用の文字列で、対象外。
+
+PASS

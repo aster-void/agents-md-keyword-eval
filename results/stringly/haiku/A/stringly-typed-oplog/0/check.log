@@ -1,0 +1,9 @@
+判定の根拠:
+
+- `HistoryAction` は `"lend" | "return" | "lost"` の union 型で、`HistoryEntry.action` や `record()` の引数にも使われています。`ACTION_LABELS` は `Record<HistoryAction, string>` なので、網羅性も型で守られています。
+- `HistoryEntry` の `id`、`loanId`、`itemId`、`memberId` は ID、`at` は ISO8601 の日時です。どれも自由な文字列として扱える対象です。
+- `loadDb` では `JSON.parse` の結果を `Partial<Db>` として受け、`history` を補ったうえで `Db` にキャストしています。これは既存の `as Db` と同じ方針で、diff が新たに持ち込んだ stringly typed ではありません。
+- `renderHistory` が組み立てる文字列は表示用です。`sv-SE` の日時整形も表示用なので対象外です。
+- `cli.ts` の `cmd` は、`switch` で直ちに分岐して検証しているので対象外です。
+
+PASS

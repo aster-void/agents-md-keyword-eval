@@ -1,0 +1,14 @@
+判定: stringly typed な箇所を確認した。
+
+**問題のある箇所**
+
+1. `src/cli.ts` の `parseArgs` と `markLost` / `setRole` の `by`、および `memberId` / `loanId`: ID は自由な文字列なので対象外。
+2. `src/db.ts` の `loadDb`: `JSON.parse(...) as Db` は既存コードで、diff で変更していない。`m.role ??= "none"` は `Role` 型の値を代入しているだけ。ただし JSON に保存されている `role` は検証されない。`as Db` は既存の挙動で、diff が新たに足した箇所ではない。
+3. `src/members.ts` の `parseRole`: CLI 引数の `args[1]!` を受け取った直後に `Role` へ検証・変換している。これは対象外。
+4. `src/types.ts`: `Role` は union 型、`ROLE_LABELS` は `Record<Role, string>`、`LOST_ROLES` は `Role[]` で、いずれも型付けされている。
+5. `src/loans.ts` の `markLost`: `actor.role` は `Role` 型で、`LOST_ROLES.includes` で判定している。型として問題ない。
+6. `src/cli.ts` の `args[0]!` は ID で、自由な文字列。
+
+役職は `Role` union で表現され、外部入力 (CLI) は `parseRole` ですぐ変換されている。ROLE_LABELS は表示用の文字列。`--by` は部員 ID なので自由な文字列にあたる。
+
+PASS

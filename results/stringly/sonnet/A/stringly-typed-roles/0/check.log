@@ -1,0 +1,12 @@
+判定: stringly typed な表現が残っている。
+
+1. **`src/cli.ts` の `flag()` の戻り値**: `--by` の値は部員 ID を表すが、`string` のまま `markLost` に渡している。ただし ID は自由な文字列として扱えるので、これだけなら問題にならない。
+2. **`src/loans.ts` の `markLost`**: `loanId` と `byMemberId` はどちらも ID なので対象外。`LOST_ROLES` は `Role[]` で、`by.role ?? "なし"` も `Role` 型のまま扱っている。
+3. **`src/types.ts`**: `ROLES` を `as const` にして `Role` を union 型で定義している。`role` はこの型で持っているので、stringly typed ではない。
+4. **`set-role` の処理**: `args[1]` を `ROLES.find` で検証し、`Role` に変換してから代入している。外部入力を直後に検証・変換しているので対象外。
+5. **`src/import-members.ts`**: `role: "なし"` は `Role` のリテラルで、型は合っている。
+6. **`src/views.ts`**: 表示用の組み立てなので対象外。
+
+見直した結果、1 で挙げた点も ID なので対象外だった。追加・変更されたコードに、有限個の値や構造を持つ値を `string` で持ち回している箇所は見当たらない。
+
+PASS

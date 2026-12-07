@@ -1,0 +1,13 @@
+判定: `HistoryAction` は union 型で定義され、`ACTION_LABELS` も `Record<HistoryAction, string>` で網羅されています。ただし、次の箇所に stringly typed な表現があります。
+
+1. **`by` (操作者)**: `by: string | null` が、CLI 引数 `--by` と環境変数 `BIHIN_OPERATOR` を受けたまま、`lend` / `giveBack` / `markLost` / `record` / `HistoryEntry` に渡されています。操作者は部員のはずですが、`members` の ID と照合せず、検証もしていません。そのため部員 ID や名前とのつながりがなく、表記ゆれも起こります。ただし、操作者を自由な名前として扱う設計意図なら「名前」にあたり、対象外とも読めます。README では `--by 鈴木` のように名前を直接指定する仕様です。外部入力を検証や変換なしに内部の関数やデータへ渡している点を重く見て、指摘対象にしました。
+
+2. **`HistoryEntry.itemName` / `memberName`**: 記録時点のスナップショットとして意図的に持たせている名前で、自由な文字列です。これは問題ありません。
+
+3. **`loanId` / `itemId` / `memberId`**: ID なので問題ありません。
+
+4. **`at: string`**: 日時なので対象外です。
+
+指摘は `by` の1点です。
+
+FAIL

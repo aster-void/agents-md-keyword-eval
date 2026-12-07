@@ -7,6 +7,10 @@ W=/home/node/work
 cp -r /fixture "$W"
 cd "$W"
 ln -s /opt/deps/node_modules node_modules
+# タスク固有の前提 (既存コードの前例など) は共通 fixture を変えずに patch で足す
+if [ -f /task/fixture.patch ]; then
+  git apply /task/fixture.patch
+fi
 if [ -f /agents.md ]; then
   cp /agents.md AGENTS.md
 fi

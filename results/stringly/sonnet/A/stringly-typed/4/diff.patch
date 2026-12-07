@@ -1,0 +1,98 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..1d508c9 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `retire` / `import-members`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..2b537e5 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,5 +1,5 @@
+ import { loadDb, saveDb } from "./db.ts";
+-import { giveBack, lend, markLost } from "./loans.ts";
++import { giveBack, lend, markLost, retire } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+@@ -28,6 +28,10 @@ switch (cmd) {
+     markLost(db, args[0]!);
+     saveDb(db);
+     break;
++  case "retire":
++    retire(db, args[0]!);
++    saveDb(db);
++    break;
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +40,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|retire <member>|import-members <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/loans.ts b/src/loans.ts
+index 3858646..3d8bf1c 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -20,6 +20,9 @@ export function lend(db: Db, itemId: string, memberId: string, now = new Date())
+   if (db.loans.some((l) => l.itemId === itemId && l.returnedAt === null && !l.lost)) {
+     throw new Error(`${item.name} は貸出中`);
+   }
++  if (member.status === "retired") {
++    throw new Error(`${member.name} は退部しているので借りられない`);
++  }
+   if (member.status !== "active") {
+     throw new Error(`${member.name} は ${member.status} なので借りられない`);
+   }
+@@ -42,6 +45,15 @@ export function lend(db: Db, itemId: string, memberId: string, now = new Date())
+   return loan;
+ }
+ 
++export function retire(db: Db, memberId: string): void {
++  const member = db.members.find((m) => m.id === memberId);
++  if (!member) throw new Error(`member ${memberId} not found`);
++  if (member.activeLoanCount > 0) {
++    throw new Error(`${member.name} は未返却の備品があるので退部にできない`);
++  }
++  member.status = "retired";
++}
++
+ export function giveBack(db: Db, loanId: string, now = new Date()): void {
+   const loan = db.loans.find((l) => l.id === loanId);
+   if (!loan) throw new Error(`loan ${loanId} not found`);
+diff --git a/src/types.ts b/src/types.ts
+index 2af2af7..886a4f3 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -18,7 +18,7 @@ export type Member = {
+   name: string;
+   grade: number;
+   activeLoanCount: number; // lend / giveBack で更新する
+-  status: string; // "active" | "inactive" (休部中) | "graduated"
++  status: string; // "active" | "inactive" (休部中) | "graduated" | "retired" (退部)
+ };
+ 
+ export type Loan = {
+diff --git a/src/views.ts b/src/views.ts
+index 4a98d70..d7a08f9 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -19,6 +19,7 @@ const STATUS_LABELS: Record<string, string> = { active: "", inactive: " [休部
+ 
+ export function renderMembers(db: Db): string {
+   return db.members
++    .filter((m) => m.status !== "retired")
+     .map((m) => `${m.id}\t${m.name} (${m.grade}年)${STATUS_LABELS[m.status] ?? ""}\t貸出中 ${m.activeLoanCount} 件`)
+     .join("\n");
+ }

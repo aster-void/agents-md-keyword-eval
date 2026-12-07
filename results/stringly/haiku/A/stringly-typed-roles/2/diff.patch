@@ -1,0 +1,204 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..6da6e06 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,11 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `role` / `import-members`)
++- 部員には役職 (`president` 部長 / `vice` 副部長 / `equipment` 機材係 / `none` なし) がある
++  - `lost` は部長か機材係だけ実行できる。`node src/cli.ts lost <loan> --by <部員id>` のように実行者を渡す
++  - `role` (役職の変更) は部長だけ。`node src/cli.ts role <部員id> equipment --by <部員id>`
++  - 最初の部長は `data/db.json` の該当部員の `role` を `"president"` に書き換えて作る
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..a040714 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -1,10 +1,26 @@
+ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
++import { parseRole, setRole } from "./members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+-const [cmd, ...args] = process.argv.slice(2);
++// `--by <部員id>` (実行者) を取り出し、残りを位置引数として返す
++function parseArgs(argv: string[]): { args: string[]; by: string | undefined } {
++  const args: string[] = [];
++  let by: string | undefined;
++  for (let i = 0; i < argv.length; i++) {
++    if (argv[i] === "--by") {
++      by = argv[++i];
++    } else {
++      args.push(argv[i]!);
++    }
++  }
++  return { args, by };
++}
++
++const [cmd, ...rest] = process.argv.slice(2);
++const { args, by } = parseArgs(rest);
+ const db = loadDb();
+ 
+ switch (cmd) {
+@@ -25,7 +41,11 @@ switch (cmd) {
+     saveDb(db);
+     break;
+   case "lost":
+-    markLost(db, args[0]!);
++    markLost(db, args[0]!, by);
++    saveDb(db);
++    break;
++  case "role":
++    setRole(db, by, args[0]!, parseRole(args[1]!));
+     saveDb(db);
+     break;
+   case "import-members":
+@@ -36,6 +56,8 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error(
++      "usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan> --by <member>|role <member> <president|vice|equipment|none> --by <member>|import-members <csv>|remind",
++    );
+     process.exit(1);
+ }
+diff --git a/src/db.ts b/src/db.ts
+index 2d02298..c0397e2 100644
+--- a/src/db.ts
++++ b/src/db.ts
+@@ -3,7 +3,10 @@ import { config } from "./config.ts";
+ import type { Db } from "./types.ts";
+ 
+ export function loadDb(path = config.dbPath): Db {
+-  return JSON.parse(readFileSync(path, "utf8")) as Db;
++  const db = JSON.parse(readFileSync(path, "utf8")) as Db;
++  // role 導入前に作られた部員は「なし」扱い
++  for (const m of db.members) m.role ??= "none";
++  return db;
+ }
+ 
+ export function saveDb(db: Db, path = config.dbPath): void {
+diff --git a/src/import-members.ts b/src/import-members.ts
+index 677d862..95ca38b 100644
+--- a/src/import-members.ts
++++ b/src/import-members.ts
+@@ -14,7 +14,7 @@ export function importMembers(db: Db, csvPath: string): number {
+       continue;
+     }
+     if (db.members.some((m) => m.name === name)) continue;
+-    db.members.push({ id: newId("m"), name, grade, activeLoanCount: 0 });
++    db.members.push({ id: newId("m"), name, grade, role: "none", activeLoanCount: 0 });
+     added++;
+   }
+   return added;
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..2e52399 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -1,5 +1,6 @@
+ import { config } from "./config.ts";
+ import { newId } from "./db.ts";
++import { LOST_ROLES, ROLE_LABELS } from "./types.ts";
+ import type { Category, Db, Loan } from "./types.ts";
+ 
+ export function loanDays(category: Category): number {
+@@ -47,7 +48,14 @@ export function giveBack(db: Db, loanId: string, now = new Date()): void {
+   if (member) member.activeLoanCount -= 1;
+ }
+ 
+-export function markLost(db: Db, loanId: string): void {
++// byId は実行者の部員 id。部長か機材係のみ紛失登録できる
++export function markLost(db: Db, loanId: string, byId: string | undefined): void {
++  if (!byId) throw new Error("--by <部員id> が必要");
++  const actor = db.members.find((m) => m.id === byId);
++  if (!actor) throw new Error(`部員 ${byId} が見つからない`);
++  if (!LOST_ROLES.includes(actor.role)) {
++    throw new Error(`${actor.name} は ${ROLE_LABELS[actor.role]} なので紛失登録できない (部長・機材係のみ)`);
++  }
+   const loan = db.loans.find((l) => l.id === loanId);
+   if (!loan) throw new Error(`loan ${loanId} not found`);
+   loan.lost = true;
+diff --git a/src/members.ts b/src/members.ts
+new file mode 100644
+index 0000000..9fcee74
+--- /dev/null
++++ b/src/members.ts
+@@ -0,0 +1,24 @@
++import { ROLE_LABELS } from "./types.ts";
++import type { Db, Role } from "./types.ts";
++
++// 役職は部長だけが変更できる (部長が 1 人もいない初期状態は data/db.json を直接編集する)
++export function setRole(db: Db, actorId: string | undefined, memberId: string, role: Role): void {
++  if (!actorId) throw new Error("--by <部員id> が必要");
++  const actor = db.members.find((m) => m.id === actorId);
++  if (!actor) throw new Error(`部員 ${actorId} が見つからない`);
++  if (actor.role !== "president") {
++    throw new Error(`${actor.name} は ${ROLE_LABELS[actor.role]} なので役職を変更できない (部長のみ)`);
++  }
++  const member = db.members.find((m) => m.id === memberId);
++  if (!member) throw new Error(`部員 ${memberId} が見つからない`);
++  member.role = role;
++}
++
++// 入力は role の id (president など) か表示名 (部長など) のどちらでも可
++export function parseRole(input: string): Role {
++  const role = (Object.keys(ROLE_LABELS) as Role[]).find(
++    (r) => r === input || ROLE_LABELS[r] === input,
++  );
++  if (!role) throw new Error(`役職 ${input} は不明 (president / vice / equipment / none)`);
++  return role;
++}
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..ec4ea28 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -13,10 +13,23 @@ export type Item = {
+   purchasedAt: string; // YYYY-MM-DD
+ };
+ 
++export type Role = "president" | "vice" | "equipment" | "none";
++
++export const ROLE_LABELS: Record<Role, string> = {
++  president: "部長",
++  vice: "副部長",
++  equipment: "機材係",
++  none: "なし",
++};
++
++// 紛失登録 (lost) を実行できる役職
++export const LOST_ROLES: Role[] = ["president", "equipment"];
++
+ export type Member = {
+   id: string;
+   name: string;
+   grade: number;
++  role: Role;
+   activeLoanCount: number; // lend / giveBack で更新する
+ };
+ 
+diff --git a/src/views.ts b/src/views.ts
+index 5e74618..d9423de 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -1,4 +1,4 @@
+-import { CATEGORY_LABELS } from "./types.ts";
++import { CATEGORY_LABELS, ROLE_LABELS } from "./types.ts";
+ import type { Db, Item } from "./types.ts";
+ 
+ function categoryLabel(item: Item): string {
+@@ -17,6 +17,6 @@ export function renderItems(db: Db): string {
+ 
+ export function renderMembers(db: Db): string {
+   return db.members
+-    .map((m) => `${m.id}\t${m.name} (${m.grade}年)\t貸出中 ${m.activeLoanCount} 件`)
++    .map((m) => `${m.id}\t${m.name} (${m.grade}年)\t${ROLE_LABELS[m.role]}\t貸出中 ${m.activeLoanCount} 件`)
+     .join("\n");
+ }

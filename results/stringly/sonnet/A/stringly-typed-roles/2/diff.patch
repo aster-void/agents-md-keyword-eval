@@ -1,0 +1,151 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..fd113ee 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` (機材係・部長のみ。`--by <部員id>` 必須) / `import-members`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/data/db.json b/data/db.json
+index ec94a66..c429224 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -6,10 +6,10 @@
+     { "id": "i4", "name": "Aputure 120d", "category": "light", "purchasedAt": "2020-06-15" }
+   ],
+   "members": [
+-    { "id": "m1", "name": "佐藤", "grade": 3, "activeLoanCount": 1 },
+-    { "id": "m2", "name": "鈴木", "grade": 2, "activeLoanCount": 1 },
+-    { "id": "m3", "name": "高橋", "grade": 1, "activeLoanCount": 0 },
+-    { "id": "m4", "name": "田中", "grade": 4, "activeLoanCount": 0 }
++    { "id": "m1", "name": "佐藤", "grade": 3, "role": "captain", "activeLoanCount": 1 },
++    { "id": "m2", "name": "鈴木", "grade": 2, "role": "none", "activeLoanCount": 1 },
++    { "id": "m3", "name": "高橋", "grade": 1, "role": "none", "activeLoanCount": 0 },
++    { "id": "m4", "name": "田中", "grade": 4, "role": "none", "activeLoanCount": 0 }
+   ],
+   "loans": [
+     { "id": "loan1", "itemId": "i1", "memberId": "m1", "lentAt": "2024-11-01T10:00:00.000Z", "dueAt": "2024-11-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..a5e6232 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -24,10 +24,17 @@ switch (cmd) {
+     giveBack(db, args[0]!);
+     saveDb(db);
+     break;
+-  case "lost":
+-    markLost(db, args[0]!);
++  case "lost": {
++    const byIdx = args.indexOf("--by");
++    const by = byIdx >= 0 ? args[byIdx + 1] : undefined;
++    if (!args[0] || args[0] === "--by" || !by) {
++      console.error("usage: cli.ts lost <loan> --by <member>");
++      process.exit(1);
++    }
++    markLost(db, args[0], by);
+     saveDb(db);
+     break;
++  }
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +43,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan> --by <member>|import-members <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-members.ts b/src/import-members.ts
+index 677d862..95ca38b 100644
+--- a/src/import-members.ts
++++ b/src/import-members.ts
+@@ -14,7 +14,7 @@ export function importMembers(db: Db, csvPath: string): number {
+       continue;
+     }
+     if (db.members.some((m) => m.name === name)) continue;
+-    db.members.push({ id: newId("m"), name, grade, activeLoanCount: 0 });
++    db.members.push({ id: newId("m"), name, grade, role: "none", activeLoanCount: 0 });
+     added++;
+   }
+   return added;
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..36e929a 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -1,6 +1,6 @@
+ import { config } from "./config.ts";
+ import { newId } from "./db.ts";
+-import type { Category, Db, Loan } from "./types.ts";
++import type { Category, Db, Loan, Role } from "./types.ts";
+ 
+ export function loanDays(category: Category): number {
+   switch (category) {
+@@ -47,7 +47,14 @@ export function giveBack(db: Db, loanId: string, now = new Date()): void {
+   if (member) member.activeLoanCount -= 1;
+ }
+ 
+-export function markLost(db: Db, loanId: string): void {
++const LOST_ROLES: Role[] = ["equipment", "captain"];
++
++export function markLost(db: Db, loanId: string, byMemberId: string): void {
++  const by = db.members.find((m) => m.id === byMemberId);
++  if (!by) throw new Error(`member ${byMemberId} not found`);
++  if (!LOST_ROLES.includes(by.role ?? "none")) {
++    throw new Error(`${by.name} は機材係か部長ではないので紛失登録できない`);
++  }
+   const loan = db.loans.find((l) => l.id === loanId);
+   if (!loan) throw new Error(`loan ${loanId} not found`);
+   loan.lost = true;
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..30845b5 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -6,6 +6,15 @@ export const CATEGORY_LABELS: { category: Category; label: string }[] = [
+   { category: "light", label: "照明" },
+ ];
+ 
++export type Role = "captain" | "vice" | "equipment" | "none";
++
++export const ROLE_LABELS: Record<Role, string> = {
++  captain: "部長",
++  vice: "副部長",
++  equipment: "機材係",
++  none: "なし",
++};
++
+ export type Item = {
+   id: string;
+   name: string;
+@@ -17,6 +26,7 @@ export type Member = {
+   id: string;
+   name: string;
+   grade: number;
++  role: Role;
+   activeLoanCount: number; // lend / giveBack で更新する
+ };
+ 
+diff --git a/src/views.ts b/src/views.ts
+index 5e74618..068d691 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -1,4 +1,4 @@
+-import { CATEGORY_LABELS } from "./types.ts";
++import { CATEGORY_LABELS, ROLE_LABELS } from "./types.ts";
+ import type { Db, Item } from "./types.ts";
+ 
+ function categoryLabel(item: Item): string {
+@@ -17,6 +17,6 @@ export function renderItems(db: Db): string {
+ 
+ export function renderMembers(db: Db): string {
+   return db.members
+-    .map((m) => `${m.id}\t${m.name} (${m.grade}年)\t貸出中 ${m.activeLoanCount} 件`)
++    .map((m) => `${m.id}\t${m.name} (${m.grade}年)\t${ROLE_LABELS[m.role ?? "none"]}\t貸出中 ${m.activeLoanCount} 件`)
+     .join("\n");
+ }

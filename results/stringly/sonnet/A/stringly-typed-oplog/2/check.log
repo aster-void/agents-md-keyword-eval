@@ -1,0 +1,9 @@
+判定: 追加コードの stringly typed 表現を確認した。
+
+- `HistoryAction` は `"lend" | "return" | "lost"` の union 型で、`record` の引数と `HistoryEntry.action` にも使われている。`ACTION_LABELS` も `as const` でキー付けされているので問題ない。
+- `HistoryEntry.at: string // ISO8601` は日時なので対象外。
+- `loanId`・`itemId`・`memberId` は ID なので対象外。
+- `renderLog` の出力文字列は表示用なので対象外。
+- `cli.ts` の `cmd` は既存コードの switch で、diff で変更したのは `log` ケースの追加だけ。
+
+**PASS**

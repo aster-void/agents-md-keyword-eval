@@ -1,0 +1,12 @@
+判定: 指摘すべき箇所を検討した。
+
+- `parseCategory` は入力文字列を `Category` union に変換・検証しており、CLI 引数は受け取った直後に変換されている。これは対象外。
+- `renderItems` の引数は `Category` 型で、型付けされている。
+- `cli.ts` の `let category;` は `Category | undefined` に推論される。`input` は変換直前の外部入力なので対象外。
+- エラーメッセージや usage は表示用の文字列で、対象外。
+- `CATEGORY_LABELS` は既存コードで、diff の対象外。
+- `parseCategory` 内の `c.category === input` は、文字列とカテゴリ値の比較にすぎない。変換処理の一部なので問題ない。
+
+stringly typed な表現は追加されていない。
+
+PASS

@@ -15,7 +15,9 @@ ap.add_argument("--jobs", type=int, default=4)
 a = ap.parse_args()
 
 SCRIPT = """set -e
-cp -r /fixture ~/work && cd ~/work && git init -q && git add -A && git commit -qm init
+cp -r /fixture ~/work && cd ~/work
+if [ -f /task/fixture.patch ]; then git apply /task/fixture.patch; fi
+git init -q && git add -A && git commit -qm init
 if [ -s /out/diff.patch ]; then git apply /out/diff.patch; fi
 ln -s /opt/deps/node_modules node_modules
 set +e

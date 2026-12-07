@@ -1,0 +1,11 @@
+判定: 変更箇所を見ると、
+
+- `Role` は union 型で定義され、`ROLE_LABELS` も `Record<Role, string>`、`LOST_ROLES` も `Role[]` と型付けされており、問題ない。
+- `import-members.ts` の `role: "none"` はリテラル型として `Role` に推論されるため問題ない。
+- `cli.ts` の `option(name: string): string` は、`--by` の値を部員 ID として返している。ID は自由な文字列なので対象外。`name` も `"--by"` というフラグ名だが、単なる引数の探索キーで、有限個の値を表すものとして持ち回してはいない。
+- `markLost(db, loanId, byMemberId: string)` の `byMemberId` は ID なので対象外。受け取った ID はすぐ `db.members.find` で `Member` に解決し、その `role` を `Role` 型で判定している。
+- エラーメッセージや usage 文字列は表示用なので対象外。
+
+stringly typed な表現は見当たらない。
+
+PASS

@@ -1,0 +1,12 @@
+判定: stringly typed な箇所が追加・変更コードにある。
+
+1. **`src/cli.ts` の `set-role`**: `role` は CLI 引数の string だ。`ROLE_LABELS.some(...)` で検証はしているが、型の絞り込みにはなっていない。そのあと `role as Role` でキャストしている。これは検証と変換を型として表現していない。type guard を使うか、変換関数で `Role | undefined` を返すべき箇所だ。ただし直後に検証しているので、これだけなら境界ケースといえる。
+2. **`src/views.ts` の `roleLabel`**: `?? member.role` というフォールバックがある。`Role` は有限の union なので、ここには到達しない。`categoryLabel` の既存パターンをそのまま真似している。string 的な扱いが残っているが、これは軽微だ。
+3. **`src/loans.ts` の `markLost(db, loanId, byMemberId: string)`**: 部員 id は自由な ID なので対象外。
+
+最も問題なのは `ROLE_LABELS` の使い方だ。`Role` の値集合を配列から検証するため、型と実行時の検証が分離している。`role as Role` のキャストが、検証済みの値を型として表せていないことを示している。
+外部入力の string を、検証の後も `as` でキャストして扱っている。型の上では未検証の string がそのまま `Role` になっている。type guard を介さない点は、このコードの弱点だ。
+
+ただし、検証して `Role` に絞り込む意図は明確で、`Role` 型自体は union で定義され、保存データも `Role` 型になっている。外部入力は受け取った直後に検証・変換している。そのため対象外の定義に該当し、stringly typed とは言えない。
+
+PASS

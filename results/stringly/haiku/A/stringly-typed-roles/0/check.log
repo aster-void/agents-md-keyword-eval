@@ -1,0 +1,11 @@
+判定: 追加コードに stringly typed な箇所がある。
+
+1. **`src/members.ts` の `setRole(db, memberId, role: string)`**: `role` は有限個の値 (`MemberRole`) しか取らないのに、引数を `string` で受けている。検証はしているが、内部関数のシグネチャが string のままで、型への変換は `role as MemberRole` というキャストで行っている。CLI 層 (`cli.ts`) で `args[1]!` を検証せずそのまま渡している。外部入力の検証と変換は境界で済ませ、内部関数は `MemberRole` を受け取るべき。
+
+2. **`src/db.ts` の `loadDb`**: JSON を `as Db` でキャストしている。保存データの `role` は、検証されないまま `MemberRole` として扱われる。ただし追加分で明確に問題なのは `??= "なし"` による補完だけで、これ自体は適切。この点は決定的ではない。
+
+3. **`src/cli.ts` の `by`**: 部員 ID は自由な識別子なので対象外。
+
+主な根拠は 1 つ目。外部入力 (CLI 引数) を検証・変換せずに `setRole` へ string のまま渡していて、`setRole` 内で検証してキャストする構成になっている。
+
+FAIL

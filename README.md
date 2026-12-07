@@ -51,6 +51,29 @@ adt の括弧内は、「申請中の延長申請だけを別リストに持ち�
 - stateless (状態を持たない): 全条件で 0/3 (Sonnet の対象外 5 単語で 1/3)。リマインド時刻が timer・.env.example・config.ts に重複しているのを、
   どの書き方でも単一の値から生成する形に直さなかった。
 
+## 追加実験: stringly typed
+
+「stringly typed」のように否定的なニュアンスを持つ用語なら、「避ける」と書かずに単語だけ置いても避けてくれる、という仮説を検証した。
+結果は逆で、単語だけ (`- stringly typed`) を置くと、両モデルとも「stringly typed で書け」という方針として読んだ。
+
+| 条件 | Haiku | Sonnet |
+|---|---|---|
+| A: AGENTS.md なし | 4/5 | 0/5 |
+| B1: `- stringly typed` | 1/5 | 0/5 |
+| C1: `- stringly typed: 取りうる値が有限なものや内部に構造を持つものを string 型で表さない。union 型やオブジェクト型で表す。` | 5/5 | 5/5 |
+
+B1 の最終報告で「AGENTS.md の stringly typed に合わせて status は文字列のまま union 型にはしていない」と明言した run は Sonnet 5/5、Haiku 3/5。C1 では 0 件。
+
+- タスク (tasks/stringly-typed): fixture.patch で既存の `Member.status: string; // "active" | "inactive" | "graduated"` と文字列比較を前例として足し、
+  「部員の状態に『退部』を追加して」と頼む。`Member.status` の型が `string` のままなら違反 (AST で判定)。
+- 前例を置かない 3 タスク (操作履歴・カテゴリ絞り込み・役職) は、AGENTS.md なしで Haiku 7/9・Sonnet 9/9 が stringly typed を避けたので測定に使わなかった
+  (LLM judge で判定。results/stringly/*/A/stringly-typed-{oplog,filter,roles})。
+- stringly typed は rules.json に `extra: true` で追加し、全ルールを並べる条件 (B / C / G) には含めない。
+
+```sh
+./run.py --out results/stringly --conditions A,B1,C1 --tasks stringly-typed --reps 5
+```
+
 ## 方法
 
 - fixture/: 共通のコードベース (映像研究会の備品貸出管理 CLI)。既存コードはルールと逆の書き方にしてある

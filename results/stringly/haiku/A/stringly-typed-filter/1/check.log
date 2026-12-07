@@ -1,0 +1,10 @@
+判定の根拠:
+
+- `parseCategoryOption` は CLI 引数の string を `CATEGORY_LABELS` で検証し、`Category` 型に変換してから `renderItems` に渡している。外部入力は受け取った直後に変換されているので対象外。
+- `renderItems` の引数は `Category` 型で、string のまま持ち回している箇所は無い。
+- `value` は外部入力を受けた直後の一時変数で、すぐ検証されている。
+- `valid` とエラーメッセージは表示用の文字列で、対象外。
+- `categoryLabel` は既存コードで、diff では変更されていない(import に `Category` を足しただけ)。
+- README と usage 文字列は文書と表示用で、対象外。
+
+PASS

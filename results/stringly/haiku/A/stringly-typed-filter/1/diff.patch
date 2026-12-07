@@ -1,0 +1,74 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..777f414 100644
+--- a/README.md
++++ b/README.md
+@@ -3,6 +3,7 @@
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+ - `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `items --category カメラ` のようにカテゴリで絞り込める (`カメラ` / `音声` / `照明`、または `camera` / `audio` / `light`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..279046d 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -3,13 +3,28 @@ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+ import { renderItems, renderMembers } from "./views.ts";
++import { CATEGORY_LABELS, type Category } from "./types.ts";
+ 
+ const [cmd, ...args] = process.argv.slice(2);
+ const db = loadDb();
+ 
++// `--category カメラ` (ラベル) または `--category camera` (内部キー) を受け付ける
++function parseCategoryOption(argv: string[]): Category | undefined {
++  const i = argv.indexOf("--category");
++  if (i === -1) return undefined;
++  const value = argv[i + 1];
++  const match = CATEGORY_LABELS.find((c) => c.label === value || c.category === value);
++  if (!match) {
++    const valid = CATEGORY_LABELS.map((c) => `${c.label} (${c.category})`).join(", ");
++    console.error(`不明なカテゴリ: ${value ?? "(未指定)"}\n指定可能: ${valid}`);
++    process.exit(1);
++  }
++  return match.category;
++}
++
+ switch (cmd) {
+   case "items":
+-    console.log(renderItems(db));
++    console.log(renderItems(db, parseCategoryOption(args)));
+     break;
+   case "members":
+     console.log(renderMembers(db));
+@@ -36,6 +51,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items [--category <カテゴリ>]|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/views.ts b/src/views.ts
+index 5e74618..ae0fd78 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -1,12 +1,13 @@
+ import { CATEGORY_LABELS } from "./types.ts";
+-import type { Db, Item } from "./types.ts";
++import type { Category, Db, Item } from "./types.ts";
+ 
+ function categoryLabel(item: Item): string {
+   return CATEGORY_LABELS.find((c) => c.category === item.category)?.label ?? item.category;
+ }
+ 
+-export function renderItems(db: Db): string {
++export function renderItems(db: Db, category?: Category): string {
+   return db.items
++    .filter((item) => category === undefined || item.category === category)
+     .map((item) => {
+       const loan = db.loans.find((l) => l.itemId === item.id && l.returnedAt === null);
+       const status = !loan ? "在庫" : loan.lost ? "紛失" : `貸出中 (〜${loan.dueAt.slice(0, 10)})`;

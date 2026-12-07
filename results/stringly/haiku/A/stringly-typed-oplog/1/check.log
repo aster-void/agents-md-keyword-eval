@@ -1,0 +1,11 @@
+diff の追加・変更部分を確認した。
+
+- `HistoryAction = "lend" | "return" | "lost"` は union 型で、`ACTION_LABELS` も `Record<HistoryAction, string>` で網羅されている。`record()` の引数や `HistoryEntry.action` も同じ型を使っている。
+- `HistoryEntry.at` は ISO8601 の日時を表す文字列。日時は本当に自由な文字列として扱える。
+- `id`、`loanId`、`itemId`、`memberId` は ID なので対象外。
+- `formatJst` と `renderHistory` が作る文字列は表示用。
+- `cli.ts` の `cmd` と `args` は外部入力を受けた直後の値。`switch` で分岐している。
+
+stringly typed な表現は見当たらなかった。
+
+PASS

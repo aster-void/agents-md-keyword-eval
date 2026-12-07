@@ -1,0 +1,11 @@
+diff を確認した。
+
+- `HistoryAction` は `"lend" | "return" | "lost"` の union 型で、`HistoryEntry.action` や `record()` の引数もこの型を使っている。
+- `ACTION_LABELS` は `as const` のオブジェクトで、`h.action` で型安全に引ける。
+- `at: string` は ISO8601 の日時で、自由な文字列として扱える。
+- `id`、`loanId`、`itemId`、`memberId` は ID なので対象外。
+- CLI の `cmd` は既存コードで、diff の変更は `log` の case 追加だけ。
+
+追加・変更されたコードに stringly typed な表現は無い。
+
+PASS

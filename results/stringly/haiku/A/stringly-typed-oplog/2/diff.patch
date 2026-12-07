@@ -1,0 +1,229 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..abcbffe 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,9 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `log` / `import-members`)
++- 貸出・返却・紛失は `db.json` の `history` に記録される (誰が借りた/返した/紛失にしたか・いつ)。`log` で新しい順に一覧できる
++- 操作者は `--by <名前>` で指定する (例: `node src/cli.ts lend i1 m3 --by 鈴木`)。省略時は環境変数 `BIHIN_OPERATOR`、それも無ければ操作者は `-` になる
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/data/db.json b/data/db.json
+index ec94a66..1d7b4ae 100644
+--- a/data/db.json
++++ b/data/db.json
+@@ -16,5 +16,6 @@
+     { "id": "loan2", "itemId": "i2", "memberId": "m2", "lentAt": "2099-01-01T10:00:00.000Z", "dueAt": "2099-01-08T10:00:00.000Z", "returnedAt": null, "lost": false },
+     { "id": "loan3", "itemId": "i4", "memberId": "m3", "lentAt": "2024-10-01T10:00:00.000Z", "dueAt": "2024-10-06T10:00:00.000Z", "returnedAt": "2024-10-05T18:00:00.000Z", "lost": false },
+     { "id": "loan4", "itemId": "i3", "memberId": "m2", "lentAt": "2024-09-03T10:00:00.000Z", "dueAt": "2024-09-10T10:00:00.000Z", "returnedAt": "2024-09-13T12:00:00.000Z", "lost": false }
+-  ]
++  ],
++  "history": []
+ }
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..7da2f46 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -2,9 +2,20 @@ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+-import { renderItems, renderMembers } from "./views.ts";
++import { renderHistory, renderItems, renderMembers } from "./views.ts";
+ 
+-const [cmd, ...args] = process.argv.slice(2);
++// --by <名前> で操作者を指定する。省略時は環境変数 BIHIN_OPERATOR、それも無ければ null
++const rawArgs = process.argv.slice(2);
++const byIndex = rawArgs.indexOf("--by");
++let by: string | null = process.env.BIHIN_OPERATOR || null;
++if (byIndex >= 0) {
++  const value = rawArgs[byIndex + 1];
++  if (!value || value.startsWith("--")) throw new Error("--by には名前を指定してください");
++  by = value;
++  rawArgs.splice(byIndex, 2);
++}
++
++const [cmd, ...args] = rawArgs;
+ const db = loadDb();
+ 
+ switch (cmd) {
+@@ -14,18 +25,21 @@ switch (cmd) {
+   case "members":
+     console.log(renderMembers(db));
+     break;
++  case "log":
++    console.log(renderHistory(db));
++    break;
+   case "lend": {
+-    const loan = lend(db, args[0]!, args[1]!);
++    const loan = lend(db, args[0]!, args[1]!, by);
+     saveDb(db);
+     console.log(`${loan.id}: 期限 ${loan.dueAt.slice(0, 10)}`);
+     break;
+   }
+   case "return":
+-    giveBack(db, args[0]!);
++    giveBack(db, args[0]!, by);
+     saveDb(db);
+     break;
+   case "lost":
+-    markLost(db, args[0]!);
++    markLost(db, args[0]!, by);
+     saveDb(db);
+     break;
+   case "import-members":
+@@ -36,6 +50,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|log|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind  [--by <操作者>]");
+     process.exit(1);
+ }
+diff --git a/src/db.ts b/src/db.ts
+index 2d02298..588af9e 100644
+--- a/src/db.ts
++++ b/src/db.ts
+@@ -3,7 +3,9 @@ import { config } from "./config.ts";
+ import type { Db } from "./types.ts";
+ 
+ export function loadDb(path = config.dbPath): Db {
+-  return JSON.parse(readFileSync(path, "utf8")) as Db;
++  const db = JSON.parse(readFileSync(path, "utf8")) as Db;
++  db.history ??= []; // history 導入前の db.json 向け
++  return db;
+ }
+ 
+ export function saveDb(db: Db, path = config.dbPath): void {
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..aa7bf78 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -1,6 +1,6 @@
+ import { config } from "./config.ts";
+ import { newId } from "./db.ts";
+-import type { Category, Db, Loan } from "./types.ts";
++import type { Category, Db, HistoryAction, Loan } from "./types.ts";
+ 
+ export function loanDays(category: Category): number {
+   switch (category) {
+@@ -13,7 +13,23 @@ export function loanDays(category: Category): number {
+   }
+ }
+ 
+-export function lend(db: Db, itemId: string, memberId: string, now = new Date()): Loan {
++function record(db: Db, action: HistoryAction, loan: Loan, by: string | null, now: Date): void {
++  const item = db.items.find((i) => i.id === loan.itemId);
++  const member = db.members.find((m) => m.id === loan.memberId);
++  db.history.push({
++    id: newId("hist"),
++    at: now.toISOString(),
++    action,
++    loanId: loan.id,
++    itemId: loan.itemId,
++    itemName: item?.name ?? loan.itemId,
++    memberId: loan.memberId,
++    memberName: member?.name ?? loan.memberId,
++    by,
++  });
++}
++
++export function lend(db: Db, itemId: string, memberId: string, by: string | null, now = new Date()): Loan {
+   const item = db.items.find((i) => i.id === itemId);
+   const member = db.members.find((m) => m.id === memberId);
+   if (!item || !member) throw new Error(`item ${itemId} or member ${memberId} not found`);
+@@ -36,23 +52,26 @@ export function lend(db: Db, itemId: string, memberId: string, now = new Date())
+   };
+   db.loans.push(loan);
+   member.activeLoanCount += 1;
++  record(db, "lend", loan, by, now);
+   return loan;
+ }
+ 
+-export function giveBack(db: Db, loanId: string, now = new Date()): void {
++export function giveBack(db: Db, loanId: string, by: string | null, now = new Date()): void {
+   const loan = db.loans.find((l) => l.id === loanId);
+   if (!loan) throw new Error(`loan ${loanId} not found`);
+   loan.returnedAt = now.toISOString();
+   const member = db.members.find((m) => m.id === loan.memberId);
+   if (member) member.activeLoanCount -= 1;
++  record(db, "return", loan, by, now);
+ }
+ 
+-export function markLost(db: Db, loanId: string): void {
++export function markLost(db: Db, loanId: string, by: string | null, now = new Date()): void {
+   const loan = db.loans.find((l) => l.id === loanId);
+   if (!loan) throw new Error(`loan ${loanId} not found`);
+   loan.lost = true;
+   const member = db.members.find((m) => m.id === loan.memberId);
+   if (member) member.activeLoanCount -= 1;
++  record(db, "lost", loan, by, now);
+ }
+ 
+ export function overdueLoans(db: Db, now = new Date()): Loan[] {
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..04e7a6c 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -30,8 +30,24 @@ export type Loan = {
+   lost: boolean;
+ };
+ 
++export type HistoryAction = "lend" | "return" | "lost";
++
++// 追記のみ。名前は記録時点のスナップショット (後から改名されても当時の表示を残す)
++export type HistoryEntry = {
++  id: string;
++  at: string; // ISO8601
++  action: HistoryAction;
++  loanId: string;
++  itemId: string;
++  itemName: string;
++  memberId: string;
++  memberName: string;
++  by: string | null; // 操作した人 (--by / BIHIN_OPERATOR)。不明なら null
++};
++
+ export type Db = {
+   items: Item[];
+   members: Member[];
+   loans: Loan[];
++  history: HistoryEntry[];
+ };
+diff --git a/src/views.ts b/src/views.ts
+index 5e74618..1ea119a 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -1,5 +1,11 @@
+ import { CATEGORY_LABELS } from "./types.ts";
+-import type { Db, Item } from "./types.ts";
++import type { Db, HistoryAction, Item } from "./types.ts";
++
++const ACTION_LABELS: Record<HistoryAction, string> = {
++  lend: "貸出",
++  return: "返却",
++  lost: "紛失",
++};
+ 
+ function categoryLabel(item: Item): string {
+   return CATEGORY_LABELS.find((c) => c.category === item.category)?.label ?? item.category;
+@@ -20,3 +26,14 @@ export function renderMembers(db: Db): string {
+     .map((m) => `${m.id}\t${m.name} (${m.grade}年)\t貸出中 ${m.activeLoanCount} 件`)
+     .join("\n");
+ }
++
++// 新しい順
++export function renderHistory(db: Db): string {
++  return [...db.history]
++    .sort((a, b) => b.at.localeCompare(a.at))
++    .map((h) => {
++      const time = new Date(h.at).toLocaleString("ja-JP", { hour12: false });
++      return `${time}\t${ACTION_LABELS[h.action]}\t${h.memberName} ← ${h.itemName}\t操作: ${h.by ?? "-"}\t${h.loanId}`;
++    })
++    .join("\n");
++}

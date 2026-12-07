@@ -1,0 +1,10 @@
+diff 内の追加・変更箇所を見ると、stringly typed な表現は見当たらない。
+
+- `--category` の値は受け取った直後に `parseCategory` で `Category` 型へ変換・検証していて、不正な値はエラーにして終了する。`renderItems` には `Category | undefined` を渡しているので、string のまま内部へ持ち込んではいない。
+- `parseCategory` の引数 `input: string` は外部入力を受け取る境界で、変換のための入口なので対象外。
+- `CATEGORY_LABELS` は diff で変更していない既存コード。
+- `categoryLabel` の `?? item.category` は既存コードで、diff の変更対象外。
+- `names` はエラー表示用に組み立てた文字列なので対象外。
+- README と usage 文字列は表示用なので対象外。
+
+PASS

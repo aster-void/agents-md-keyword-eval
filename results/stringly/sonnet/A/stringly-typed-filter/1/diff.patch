@@ -1,0 +1,67 @@
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..e8e259d 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -2,15 +2,27 @@ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
+-import { renderItems, renderMembers } from "./views.ts";
++import { CATEGORY_LABELS } from "./types.ts";
++import { parseCategory, renderItems, renderMembers } from "./views.ts";
+ 
+ const [cmd, ...args] = process.argv.slice(2);
+ const db = loadDb();
+ 
+ switch (cmd) {
+-  case "items":
+-    console.log(renderItems(db));
++  case "items": {
++    const i = args.indexOf("--category");
++    let category;
++    if (i >= 0) {
++      const input = args[i + 1] ?? "";
++      category = parseCategory(input);
++      if (!category) {
++        console.error(`不明なカテゴリ: ${input || "(未指定)"} (${CATEGORY_LABELS.map((c) => c.label).join("|")})`);
++        process.exit(1);
++      }
++    }
++    console.log(renderItems(db, category));
+     break;
++  }
+   case "members":
+     console.log(renderMembers(db));
+     break;
+@@ -36,6 +48,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items [--category <カテゴリ>]|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/views.ts b/src/views.ts
+index 5e74618..f3f9f8c 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -1,12 +1,17 @@
+ import { CATEGORY_LABELS } from "./types.ts";
+-import type { Db, Item } from "./types.ts";
++import type { Category, Db, Item } from "./types.ts";
+ 
+ function categoryLabel(item: Item): string {
+   return CATEGORY_LABELS.find((c) => c.category === item.category)?.label ?? item.category;
+ }
+ 
+-export function renderItems(db: Db): string {
++export function parseCategory(input: string): Category | undefined {
++  return CATEGORY_LABELS.find((c) => c.label === input || c.category === input)?.category;
++}
++
++export function renderItems(db: Db, category?: Category): string {
+   return db.items
++    .filter((item) => !category || item.category === category)
+     .map((item) => {
+       const loan = db.loans.find((l) => l.itemId === item.id && l.returnedAt === null);
+       const status = !loan ? "在庫" : loan.lost ? "紛失" : `貸出中 (〜${loan.dueAt.slice(0, 10)})`;

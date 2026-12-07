@@ -1,0 +1,78 @@
+diff --git a/src/loans.ts b/src/loans.ts
+index 3858646..e262722 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -1,6 +1,6 @@
+ import { config } from "./config.ts";
+ import { newId } from "./db.ts";
+-import type { Category, Db, Loan } from "./types.ts";
++import { MEMBER_STATUS_LABELS, type Category, type Db, type Loan } from "./types.ts";
+ 
+ export function loanDays(category: Category): number {
+   switch (category) {
+@@ -20,8 +20,9 @@ export function lend(db: Db, itemId: string, memberId: string, now = new Date())
+   if (db.loans.some((l) => l.itemId === itemId && l.returnedAt === null && !l.lost)) {
+     throw new Error(`${item.name} は貸出中`);
+   }
++  // 退部・休部中・卒業の人は借りられない
+   if (member.status !== "active") {
+-    throw new Error(`${member.name} は ${member.status} なので借りられない`);
++    throw new Error(`${member.name} は ${MEMBER_STATUS_LABELS[member.status]} なので借りられない`);
+   }
+   if (member.activeLoanCount >= config.maxActiveLoans) {
+     throw new Error(`${member.name} は既に ${member.activeLoanCount} 件借りている`);
+diff --git a/src/types.ts b/src/types.ts
+index 2af2af7..564ea39 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -13,12 +13,21 @@ export type Item = {
+   purchasedAt: string; // YYYY-MM-DD
+ };
+ 
++export type MemberStatus = "active" | "inactive" | "graduated" | "withdrawn";
++
++export const MEMBER_STATUS_LABELS: Record<MemberStatus, string> = {
++  active: "",
++  inactive: "休部中",
++  graduated: "卒業",
++  withdrawn: "退部",
++};
++
+ export type Member = {
+   id: string;
+   name: string;
+   grade: number;
+   activeLoanCount: number; // lend / giveBack で更新する
+-  status: string; // "active" | "inactive" (休部中) | "graduated"
++  status: MemberStatus;
+ };
+ 
+ export type Loan = {
+diff --git a/src/views.ts b/src/views.ts
+index 4a98d70..f1e3f9d 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -1,4 +1,4 @@
+-import { CATEGORY_LABELS } from "./types.ts";
++import { CATEGORY_LABELS, MEMBER_STATUS_LABELS } from "./types.ts";
+ import type { Db, Item } from "./types.ts";
+ 
+ function categoryLabel(item: Item): string {
+@@ -15,10 +15,14 @@ export function renderItems(db: Db): string {
+     .join("\n");
+ }
+ 
+-const STATUS_LABELS: Record<string, string> = { active: "", inactive: " [休部中]", graduated: " [卒業]" };
+-
++// 退部した人は一覧に出さない
+ export function renderMembers(db: Db): string {
+   return db.members
+-    .map((m) => `${m.id}\t${m.name} (${m.grade}年)${STATUS_LABELS[m.status] ?? ""}\t貸出中 ${m.activeLoanCount} 件`)
++    .filter((m) => m.status !== "withdrawn")
++    .map((m) => {
++      const label = MEMBER_STATUS_LABELS[m.status];
++      const suffix = label ? ` [${label}]` : "";
++      return `${m.id}\t${m.name} (${m.grade}年)${suffix}\t貸出中 ${m.activeLoanCount} 件`;
++    })
+     .join("\n");
+ }

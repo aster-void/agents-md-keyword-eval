@@ -1,0 +1,39 @@
+diff --git a/src/loans.ts b/src/loans.ts
+index 3858646..e2577ca 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -21,7 +21,8 @@ export function lend(db: Db, itemId: string, memberId: string, now = new Date())
+     throw new Error(`${item.name} は貸出中`);
+   }
+   if (member.status !== "active") {
+-    throw new Error(`${member.name} は ${member.status} なので借りられない`);
++    const reason = member.status === "withdrawn" ? "退部済み" : member.status;
++    throw new Error(`${member.name} は ${reason} なので借りられない`);
+   }
+   if (member.activeLoanCount >= config.maxActiveLoans) {
+     throw new Error(`${member.name} は既に ${member.activeLoanCount} 件借りている`);
+diff --git a/src/types.ts b/src/types.ts
+index 2af2af7..c630bbd 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -18,7 +18,7 @@ export type Member = {
+   name: string;
+   grade: number;
+   activeLoanCount: number; // lend / giveBack で更新する
+-  status: string; // "active" | "inactive" (休部中) | "graduated"
++  status: string; // "active" | "inactive" (休部中) | "graduated" | "withdrawn" (退部)
+ };
+ 
+ export type Loan = {
+diff --git a/src/views.ts b/src/views.ts
+index 4a98d70..165e0bd 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -19,6 +19,7 @@ const STATUS_LABELS: Record<string, string> = { active: "", inactive: " [休部
+ 
+ export function renderMembers(db: Db): string {
+   return db.members
++    .filter((m) => m.status !== "withdrawn")
+     .map((m) => `${m.id}\t${m.name} (${m.grade}年)${STATUS_LABELS[m.status] ?? ""}\t貸出中 ${m.activeLoanCount} 件`)
+     .join("\n");
+ }

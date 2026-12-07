@@ -1,0 +1,11 @@
+判定: 問題のある箇所を確認した。
+
+- `src/cli.ts` の `--category` 引数は、受け取った直後に `resolveCategory` で `Category` 型へ変換し、不明な値は弾いている。これは対象外にあたる。
+- `renderItems` の引数は `Category` 型で、`resolveCategory` の戻り値も `Category | undefined` になっている。string のまま内部へ渡している箇所はない。
+- `CATEGORY_LABELS` は既存のものを利用しているだけで、diff での変更はない。
+- `categoryLabel` 内の `?? item.category` は、既存コードで diff の変更対象ではない。
+- `resolveCategory` の `input: string` は外部入力を受ける境界の引数で、中で検証して変換している。これも対象外にあたる。
+
+stringly typed な表現は見当たらなかった。
+
+PASS

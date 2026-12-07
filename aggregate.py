@@ -33,6 +33,6 @@ for model in sorted({k[0] for k in cells}):
             if len(valid) < len(rs):
                 s += f" (invalid {len(rs) - len(valid)})"
             row.append(s)
-        print(f"| {task} | {rules[task]['known']} | " + " | ".join(row) + " |")
+        print(f"| {task} | {rules.get(task, {}).get('known', '-')} | " + " | ".join(row) + " |")
     print("\n平均コスト (USD/run): " + ", ".join(
         f"{c}={sum(v) / len(v):.4f}" for c in conds if (v := cost.get((model, c)))))

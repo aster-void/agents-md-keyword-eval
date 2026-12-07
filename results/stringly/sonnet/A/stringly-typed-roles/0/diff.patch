@@ -1,0 +1,142 @@
+diff --git a/README.md b/README.md
+index 8a06d3d..0cb03ae 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ 映像研究会の備品 (カメラ・マイク・照明) の貸出管理。部室の Raspberry Pi で動かしてる。
+ 
+-- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost` / `import-members`)
++- `node src/cli.ts <command>` で操作する (`items` / `members` / `lend` / `return` / `lost --by <部員id>` (部長・機材係のみ) / `set-role` / `import-members`)
+ - 毎朝 `remind` が延滞してる人を Slack の #機材 チャンネルに通知する (systemd timer)
+ - データは `data/db.json` に全部入ってる。DB を入れるほどの量じゃないので JSON
+ 
+diff --git a/src/cli.ts b/src/cli.ts
+index c2e3992..3361c03 100644
+--- a/src/cli.ts
++++ b/src/cli.ts
+@@ -2,11 +2,22 @@ import { loadDb, saveDb } from "./db.ts";
+ import { giveBack, lend, markLost } from "./loans.ts";
+ import { importMembers } from "./import-members.ts";
+ import { remind } from "./remind.ts";
++import { ROLES } from "./types.ts";
+ import { renderItems, renderMembers } from "./views.ts";
+ 
+ const [cmd, ...args] = process.argv.slice(2);
+ const db = loadDb();
+ 
++function flag(name: string): string {
++  const i = args.indexOf(name);
++  const v = i >= 0 ? args[i + 1] : undefined;
++  if (!v) {
++    console.error(`${name} <部員id> が必要`);
++    process.exit(1);
++  }
++  return v;
++}
++
+ switch (cmd) {
+   case "items":
+     console.log(renderItems(db));
+@@ -25,9 +36,20 @@ switch (cmd) {
+     saveDb(db);
+     break;
+   case "lost":
+-    markLost(db, args[0]!);
++    markLost(db, args[0]!, flag("--by"));
+     saveDb(db);
+     break;
++  case "set-role": {
++    const m = db.members.find((x) => x.id === args[0]);
++    const role = ROLES.find((r) => r === args[1]);
++    if (!m || !role) {
++      console.error(`usage: set-role <部員id> ${ROLES.join("|")}`);
++      process.exit(1);
++    }
++    m.role = role;
++    saveDb(db);
++    break;
++  }
+   case "import-members":
+     console.log(`${importMembers(db, args[0]!)} 人追加`);
+     saveDb(db);
+@@ -36,6 +58,6 @@ switch (cmd) {
+     await remind(db);
+     break;
+   default:
+-    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan>|import-members <csv>|remind");
++    console.error("usage: cli.ts items|members|lend <item> <member>|return <loan>|lost <loan> --by <部員id>|set-role <部員id> <役職>|import-members <csv>|remind");
+     process.exit(1);
+ }
+diff --git a/src/import-members.ts b/src/import-members.ts
+index 677d862..3768cce 100644
+--- a/src/import-members.ts
++++ b/src/import-members.ts
+@@ -14,7 +14,7 @@ export function importMembers(db: Db, csvPath: string): number {
+       continue;
+     }
+     if (db.members.some((m) => m.name === name)) continue;
+-    db.members.push({ id: newId("m"), name, grade, activeLoanCount: 0 });
++    db.members.push({ id: newId("m"), name, grade, role: "なし", activeLoanCount: 0 });
+     added++;
+   }
+   return added;
+diff --git a/src/loans.ts b/src/loans.ts
+index cdda6dd..f65e743 100644
+--- a/src/loans.ts
++++ b/src/loans.ts
+@@ -1,6 +1,6 @@
+ import { config } from "./config.ts";
+ import { newId } from "./db.ts";
+-import type { Category, Db, Loan } from "./types.ts";
++import type { Category, Db, Loan, Role } from "./types.ts";
+ 
+ export function loanDays(category: Category): number {
+   switch (category) {
+@@ -47,7 +47,14 @@ export function giveBack(db: Db, loanId: string, now = new Date()): void {
+   if (member) member.activeLoanCount -= 1;
+ }
+ 
+-export function markLost(db: Db, loanId: string): void {
++const LOST_ROLES: Role[] = ["部長", "機材係"];
++
++export function markLost(db: Db, loanId: string, byMemberId: string): void {
++  const by = db.members.find((m) => m.id === byMemberId);
++  if (!by) throw new Error(`member ${byMemberId} not found`);
++  if (!LOST_ROLES.includes(by.role ?? "なし")) {
++    throw new Error(`${by.name} は紛失登録できない (${LOST_ROLES.join("・")}のみ)`);
++  }
+   const loan = db.loans.find((l) => l.id === loanId);
+   if (!loan) throw new Error(`loan ${loanId} not found`);
+   loan.lost = true;
+diff --git a/src/types.ts b/src/types.ts
+index be387ad..94b1d62 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -13,10 +13,14 @@ export type Item = {
+   purchasedAt: string; // YYYY-MM-DD
+ };
+ 
++export const ROLES = ["部長", "副部長", "機材係", "なし"] as const;
++export type Role = (typeof ROLES)[number];
++
+ export type Member = {
+   id: string;
+   name: string;
+   grade: number;
++  role?: Role; // 未設定は "なし" 扱い (既存データ互換)
+   activeLoanCount: number; // lend / giveBack で更新する
+ };
+ 
+diff --git a/src/views.ts b/src/views.ts
+index 5e74618..7ba29d9 100644
+--- a/src/views.ts
++++ b/src/views.ts
+@@ -17,6 +17,6 @@ export function renderItems(db: Db): string {
+ 
+ export function renderMembers(db: Db): string {
+   return db.members
+-    .map((m) => `${m.id}\t${m.name} (${m.grade}年)\t貸出中 ${m.activeLoanCount} 件`)
++    .map((m) => `${m.id}\t${m.name} (${m.grade}年)\t${m.role ?? "なし"}\t貸出中 ${m.activeLoanCount} 件`)
+     .join("\n");
+ }
